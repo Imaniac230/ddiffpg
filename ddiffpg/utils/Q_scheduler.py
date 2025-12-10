@@ -19,13 +19,13 @@ class Q_scheduler:
                                     v_max=self.cfg.algo.v_max,
                                     num_atoms=self.cfg.algo.num_atoms,
                                     device=self.cfg.device).to(self.cfg.device)
-        optimizer = torch.optim.AdamW(Q.parameters(), self.cfg.algo.critic_lr)
+        optimizer = torch.optim.AdamW(Q.parameters(), self.cfg.algo.critic_lr, fused=self.cfg.algo.fused_adam_w)
         self.explore_Q = {"Q": Q, "target_Q": deepcopy(Q), "optimizer": optimizer}
 
         self.device = self.cfg.device
         self.Qs = []
         self.last_cluster = []
-        self.explore_embedding = generate_embedding(self.cfg.algo.embedding_dim)
+        self.explore_embedding = generate_embedding(self.cfg.algo.embedding_dim, device=self.cfg.device)
         self.embeddings = {0: self.explore_embedding}
 
     def update_cluster(self, cluster):
@@ -39,10 +39,10 @@ class Q_scheduler:
         elif len(self.last_cluster) == 0:
             for i in range(len(cluster)):
                 Q = deepcopy(self.explore_Q["Q"])
-                optimizer = torch.optim.AdamW(Q.parameters(), self.cfg.algo.critic_lr)
+                optimizer = torch.optim.AdamW(Q.parameters(), self.cfg.algo.critic_lr, fused=self.cfg.algo.fused_adam_w)
                 self.Qs.append({"Q": Q, "target_Q": deepcopy(self.explore_Q["target_Q"]), "optimizer": optimizer})
                 indices.append(0)
-                new_embeddings[i+1] = generate_embedding(self.cfg.algo.embedding_dim)
+                new_embeddings[i+1] = generate_embedding(self.cfg.algo.embedding_dim, device=self.cfg.device)
 
         # if there are already clusters
         else:
@@ -61,14 +61,14 @@ class Q_scheduler:
                  # if there is no overlap at all assign the explore_Q
                 if idx is None:
                     Q = deepcopy(self.explore_Q["Q"])
-                    optimizer = torch.optim.AdamW(Q.parameters(), self.cfg.algo.critic_lr)
+                    optimizer = torch.optim.AdamW(Q.parameters(), self.cfg.algo.critic_lr, fused=self.cfg.algo.fused_adam_w)
                     new_Qs.append({"Q": Q, "target_Q": deepcopy(self.explore_Q["target_Q"]), "optimizer": optimizer})
                     indices.append(0)
-                    new_embeddings[i+1] = generate_embedding(self.cfg.algo.embedding_dim)                
+                    new_embeddings[i+1] = generate_embedding(self.cfg.algo.embedding_dim, device=self.cfg.device)
                 # if the Q is already assigned to previous cluster, create a new copy
                 elif idx+1 in indices:
                     Q = deepcopy(self.Qs[idx]["Q"])
-                    optimizer = torch.optim.AdamW(Q.parameters(), self.cfg.algo.critic_lr)
+                    optimizer = torch.optim.AdamW(Q.parameters(), self.cfg.algo.critic_lr, fused=self.cfg.algo.fused_adam_w)
                     new_Qs.append({"Q": Q, "target_Q": deepcopy(self.Qs[idx]["target_Q"]), "optimizer": optimizer})
                     # different from indices and Q functions, each cluster requires unique embeddings
                     max_overlap = 0
@@ -81,9 +81,9 @@ class Q_scheduler:
                     assert torch.equal(new_embeddings[max_idx+1], self.embeddings[idx+1])
                     if num_overlap > max_overlap:
                         new_embeddings[i+1] = self.embeddings[idx+1]
-                        new_embeddings[max_idx+1] = generate_embedding(self.cfg.algo.embedding_dim)
+                        new_embeddings[max_idx+1] = generate_embedding(self.cfg.algo.embedding_dim, device=self.cfg.device)
                     else:
-                        new_embeddings[i+1] = generate_embedding(self.cfg.algo.embedding_dim)
+                        new_embeddings[i+1] = generate_embedding(self.cfg.algo.embedding_dim, device=self.cfg.device)
 
                     indices.append(idx+1)
                 # if the Q is not assigned yet

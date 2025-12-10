@@ -59,13 +59,14 @@ class MLP(nn.Module):
 class Diffusion(nn.Module):
     def __init__(self, state_dim, action_dim, model, max_action,
                  beta_schedule='linear', n_timesteps=100,
-                 loss_type='l2', clip_denoised=True, predict_epsilon=True):
+                 loss_type='l2', clip_denoised=True, predict_epsilon=True, device="cuda"):
         super(Diffusion, self).__init__()
 
         self.state_dim = state_dim
         self.action_dim = action_dim
         self.max_action = max_action
         self.model = model
+        self.device = device
 
         if beta_schedule == 'linear':
             betas = linear_beta_schedule(n_timesteps)
@@ -230,7 +231,7 @@ class Consistency(nn.Module):
     def __init__(self, state_dim, action_dim, model, max_action, 
                  n_timesteps=100,
                  loss_type='l2', clip_denoised=True, action_norm=False,
-                 eps: float = 0.002, D: int = 128) -> None:
+                 eps: float = 0.002, D: int = 128, device="cuda") -> None:
         super(Consistency, self).__init__()
 
         self.eps = eps
@@ -240,6 +241,7 @@ class Consistency(nn.Module):
         self.model = model
         self.clip_denoised = clip_denoised
         self.action_norm = action_norm
+        self.device = device
 
         self.min_T = 2.0  # tau_{n-1}
         self.max_T = 80.0  # 80.0

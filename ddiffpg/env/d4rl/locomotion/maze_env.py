@@ -22,7 +22,9 @@ import math
 import numpy as np
 import gym
 from copy import deepcopy
-from d4rl.locomotion import mujoco_goal_env
+# NOTE: This import breaks human rendering with multiple mujoco env windows,
+# it is not actually used, so it is commented out here.
+# from d4rl.locomotion import mujoco_goal_env
 import ddiffpg
 
 

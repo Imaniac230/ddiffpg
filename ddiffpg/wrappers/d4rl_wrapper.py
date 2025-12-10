@@ -7,16 +7,16 @@ import numpy as np
 
 
 class D4RLEnvWrapper:
-    def __init__(self, env, episode_len):
+    def __init__(self, env, episode_len, device="cuda:0"):
         self.env = env
         self.observation_space = np.zeros(self.env.observation_space.shape[1])
         self.action_space = np.zeros(self.env.action_space.shape[1])
         self.max_episode_length = episode_len
-        self.device = torch.device("cuda:0")
+        self.device = torch.device(device)
 
     def reset(self):
         ob = self.env.reset()
-        return self.cast(ob)
+        return self.cast(ob), None
 
     def step(self, actions):
         actions = actions.cpu().numpy()
@@ -37,6 +37,7 @@ class D4RLEnvWrapper:
             self.cast(next_obs),
             self.cast(rewards),
             self.cast(dones).long(),
+            None,
             info_ret,
         )
 

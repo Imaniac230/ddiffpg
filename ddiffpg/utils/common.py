@@ -57,7 +57,8 @@ def preprocess_cfg(cfg, if_ddiffpg=True):
         if if_ddiffpg:
             cfg.algo.cluster_threshold = 50
     else:
-        cfg.algo.use_downsampling = True
+        if if_ddiffpg:
+            cfg.algo.use_downsampling = True
         cfg.max_step = 3000000
     return cfg
 
@@ -294,7 +295,8 @@ class DensityTracker:
             ax.set(xticklabels=[])
             ax.set(yticklabels=[])
             fig.canvas.draw()  # Draw the canvas, cache the renderer
-            image_flat = np.frombuffer(fig.canvas.tostring_rgb(), dtype='uint8')  # (H * W * 3,)
+            # image_flat = np.frombuffer(fig.canvas.tostring_rgb(), dtype='uint8')  # (H * W * 3,)
+            image_flat = np.asarray(fig.canvas.renderer.buffer_rgba())[:,:,:3]  # (H * W * 3,)
             # reversed converts (W, H) from get_width_height to (H, W)
             image = image_flat.reshape(*reversed(fig.canvas.get_width_height()), 3)
             plt.close()

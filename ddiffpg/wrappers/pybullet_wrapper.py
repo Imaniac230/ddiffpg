@@ -3,17 +3,17 @@ import numpy as np
 
 
 class PybulletEnvWrapper:
-    def __init__(self, env):
+    def __init__(self, env, device="cuda:0"):
         self.env = env
         self.observation_space = np.zeros(self.env.observation_space['observation'].shape[1])
         self.action_space = np.zeros(self.env.action_space.shape[1])
         self.max_episode_length = 100
-        self.device = torch.device("cuda:0")
+        self.device = torch.device(device)
 
     def reset(self):
         ob, info = self.env.reset()
         ob = self.cast(ob['observation'])
-        return self.cast(ob)
+        return self.cast(ob), None
 
     def step(self, actions):
         actions = actions.cpu().numpy()
@@ -24,7 +24,7 @@ class PybulletEnvWrapper:
         success = torch.tensor(terminated).to(self.device)
         info_ret = {'time_outs': timeout, 'success': success}
 
-        return self.cast(next_obs), self.cast(rewards), self.cast(dones).long(), info_ret
+        return self.cast(next_obs), self.cast(rewards), self.cast(dones).long(), None, info_ret
 
     def cast(self, x):
         x = torch.tensor(x).to(self.device)

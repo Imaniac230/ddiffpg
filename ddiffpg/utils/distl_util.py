@@ -17,4 +17,8 @@ def projection(next_dist, reward, done, gamma, v_min=-10, v_max=10, num_atoms=51
     offset = torch.linspace(0, (batch_size - 1) * num_atoms, batch_size, device=device).unsqueeze(1).expand(batch_size, num_atoms).long()
     proj_dist.view(-1).index_add_(0, (l + offset).view(-1), (next_dist * (u.float() - b)).view(-1))
     proj_dist.view(-1).index_add_(0, (u + offset).view(-1), (next_dist * (b - l.float())).view(-1))
-    return proj_dist
+
+    #NOTE: Sometimes the values might end up being slightly larger than exactly 1.0
+    # (probably due to precision handling) and this would cause the the entropy calculations
+    # to give out NaN values. We're clamping the final output here.
+    return proj_dist.clamp(min=0, max=1)

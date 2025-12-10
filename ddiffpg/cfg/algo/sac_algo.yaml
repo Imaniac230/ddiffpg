@@ -12,7 +12,6 @@ gamma: 0.99
 warm_up: 32
 act_class: TanhDiagGaussianMLPPolicy
 cri_class: DoubleQ
-eval_freq: 100
 alpha_lr: 0.005
 
 update_times: 8

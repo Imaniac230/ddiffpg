@@ -28,8 +28,10 @@ def add_normal_noise(x, std, noise_bounds=None, out_bounds=None):
 
 
 def add_mixed_normal_noise(x, std_max, std_min, noise_bounds=None, out_bounds=None):
-    std_seq = torch.linspace(std_min, std_max,
-                             x.shape[0]).to(x.device).unsqueeze(-1).expand(x.shape)
+    std_seq = torch.linspace(std_min, std_max, x.shape[0]).to(x.device)
+    for _ in range(len(x.shape) - 1):
+        std_seq = std_seq.unsqueeze(-1)
+    std_seq = std_seq.expand(x.shape)
 
     noise = torch.normal(torch.zeros(x.shape, dtype=x.dtype, device=x.device),
                          std_seq)

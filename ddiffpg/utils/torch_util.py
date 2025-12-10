@@ -18,6 +18,7 @@ def add_embedding(state, embedding, p=0.5, modes=[]):
     num_state = state.shape[0]
     new_embedding = embedding.unsqueeze(0).repeat(num_state, 1)
     assert new_embedding.shape == (num_state, embedding.shape[0])
+    assert state.device == embedding.device
 
     s = int(num_state * p)
     if len(modes) != 0:

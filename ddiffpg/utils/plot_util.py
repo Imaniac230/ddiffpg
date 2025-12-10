@@ -61,7 +61,8 @@ def plot_cluster(kwargs, traj, clusters):
     # plt.savefig(f'dist_density/{name}.png')
 
     fig.canvas.draw()  # Draw the canvas, cache the renderer
-    image_flat = np.frombuffer(fig.canvas.tostring_rgb(), dtype='uint8')  # (H * W * 3,)
+    # image_flat = np.frombuffer(fig.canvas.tostring_rgb(), dtype='uint8')  # (H * W * 3,)
+    image_flat = np.asarray(fig.canvas.renderer.buffer_rgba())[:,:,:3]  # (H * W * 3,)
     # reversed converts (W, H) from get_width_height to (H, W)
     image = image_flat.reshape(*reversed(fig.canvas.get_width_height()), 3)
     plt.close()
@@ -72,7 +73,8 @@ def plot_hierarchy(Z):
     fig, ax = plt.subplots()
     dn = dendrogram(Z)
     fig.canvas.draw()  # Draw the canvas, cache the renderer
-    image_flat = np.frombuffer(fig.canvas.tostring_rgb(), dtype='uint8')  # (H * W * 3,)
+    # image_flat = np.frombuffer(fig.canvas.tostring_rgb(), dtype='uint8')  # (H * W * 3,)
+    image_flat = np.asarray(fig.canvas.renderer.buffer_rgba())[:,:,:3]  # (H * W * 3,)
     # reversed converts (W, H) from get_width_height to (H, W)
     image = image_flat.reshape(*reversed(fig.canvas.get_width_height()), 3)
     plt.close()
@@ -124,7 +126,8 @@ def plot_traj(kwargs, points):
     # plt.savefig(f'dist_density/{name}.png')
 
     fig.canvas.draw()  # Draw the canvas, cache the renderer
-    image_flat = np.frombuffer(fig.canvas.tostring_rgb(), dtype='uint8')  # (H * W * 3,)
+    # image_flat = np.frombuffer(fig.canvas.tostring_rgb(), dtype='uint8')  # (H * W * 3,)
+    image_flat = np.asarray(fig.canvas.renderer.buffer_rgba())[:,:,:3]  # (H * W * 3,)
     # reversed converts (W, H) from get_width_height to (H, W)
     image = image_flat.reshape(*reversed(fig.canvas.get_width_height()), 3)
     plt.close()
