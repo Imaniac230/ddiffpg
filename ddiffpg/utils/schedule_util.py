@@ -60,3 +60,28 @@ class TanhSchedule:
         # map to proper range
         val = (val + 1) / 2
         return val
+
+# NOTE: diffusion_policy uses a cosine scheduler for the transformer lr directly from diffusers, but that doesn't allow setting things like min/max or max step saturation.
+# Specifying a manual cosine scheduler, which allows us to set min/max values, clamps values beyond max steps, and calculates a value for the given step
+# instead of stepping internally.
+# This behaves exactly the same as diffusers for min_val: 0 and max_val: 1e-3 for all steps until max_steps.
+class CosineWarmupSchedule:
+    def __init__(self, warmup_steps, max_steps, min_val, max_val) -> None:
+        self.min_val = min_val
+        self.max_val = max_val
+        self.warmup_steps = warmup_steps
+        self.max_steps = max_steps
+
+    def val(self, step):
+        # linear warmup
+        if step < self.warmup_steps:
+            return self.max_val * (step + 1) / self.warmup_steps
+        # saturation
+        if step > self.max_steps:
+            return self.min_val
+        # cosine decay down to min learning rate
+        decay_ratio = (step - self.warmup_steps) / (self.max_steps - self.warmup_steps)
+        assert 0 <= decay_ratio <= 1
+        # coeff starts at 1 and goes to 0
+        coeff = 0.5 * (1.0 + np.cos(np.pi * decay_ratio))
+        return self.min_val + coeff * (self.max_val - self.min_val)

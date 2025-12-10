@@ -5,6 +5,8 @@ import torch
 import torch.nn as nn
 from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
 
+from ddiffpg.models.gpt2 import LatentTemporalTransformer
+
 
 class SinusoidalPosEmb(nn.Module):
     def __init__(self, dim):
@@ -146,20 +148,26 @@ class EBMDiffusionModel(nn.Module):
 
 
 class DiffusionPolicy(nn.Module):
-    def __init__(self, state_dim, action_dim, diffusion_iter, num_mode=0, tau1=0.4, tau2=0.9, noise_min=0.0,
-                                    noise_max=0.25, noise_type="mixed", psi=1.0, energy=False, device="cuda"):
+    def __init__(self, state_dim, action_dim, embedding_dim, diffusion_iter, num_mode=0, tau1=0.4, tau2=0.9, noise_min=0.0,
+                                    noise_max=0.25, noise_type="mixed", psi=1.0, energy=False, gpt_config=None,
+                                    history_latent=256, device="cuda"):
         super().__init__()
         if isinstance(state_dim, Sequence):
             state_dim = state_dim[0]
-        self.state_dim = state_dim
+        state_dim = state_dim + embedding_dim
+        self.state_dim = state_dim + (history_latent if gpt_config is not None else 0)
         self.action_dim = action_dim
         self.diffusion_iter = diffusion_iter
+        self.gpt_config = gpt_config
         self.device = device
+
+        if gpt_config is not None:
+            self.history_net = LatentTemporalTransformer(gpt_config, state_dim - embedding_dim, history_latent)
 
         # init network
         self.net = DiffusionNet(
-            transition_dim=state_dim + action_dim + num_mode,
-            cond_dim=state_dim + num_mode)
+            transition_dim=state_dim + action_dim + (history_latent if gpt_config is not None else 0) + num_mode,
+            cond_dim=state_dim + (history_latent if gpt_config is not None else 0) + num_mode)
         if energy:
             self.net = EBMDiffusionModel(self.net).to(self.device)
 
@@ -181,8 +189,8 @@ class DiffusionPolicy(nn.Module):
         self.psi = psi
         self.rescale = True
 
-    def forward(self, x, sample=True, add_noise=False):
-        return self.get_actions(x, sample=sample, add_noise=add_noise)
+    def forward(self, x, x_hist=None, sample=True, add_noise=False):
+        return self.get_actions(x, x_hist, sample=sample, add_noise=add_noise)
 
     def add_noise(self, t, state):
         t = max(min(t / self.diffusion_iter, 1.0), 0.0)
@@ -216,8 +224,11 @@ class DiffusionPolicy(nn.Module):
                 print("Warning: NaN encountered in rescaling")
         return state
 
-    def get_actions(self, state, sample=True, add_noise=False):
+    def get_actions(self, state, state_hist=None, sample=True, add_noise=False):
         B = state.shape[0]
+        if state_hist is not None:
+            state_hist = self.history_net(state_hist)
+            state = torch.cat([state, state_hist], dim=-1)
         # init action from Guassian noise
         noisy_action = torch.randn(
             (B, self.action_dim), device=self.device)
@@ -291,8 +302,11 @@ class DiffusionPolicy(nn.Module):
         E = E.reshape(state.shape[0], num_action).mean(axis=1)
         return E + logZ
         
-    def get_loss(self, state, action, noise=None, timesteps=None):
+    def get_loss(self, state, action, state_hist=None, noise=None, timesteps=None):
         B = action.shape[0]
+        if state_hist is not None:
+            state_hist = self.history_net(state_hist)
+            state = torch.cat([state, state_hist], dim=-1)
         # sample noise to add to actions
         if noise is None:
             noise = torch.randn_like(action, device=self.device)
@@ -319,3 +333,18 @@ class DiffusionPolicy(nn.Module):
         # L2 loss
         loss = nn.functional.mse_loss(noise_pred, noise)
         return loss
+    
+    def configure_parameter_decay(self):
+        if self.gpt_config is not None and self.gpt_config.use_weight_decay:
+            params = self.history_net.configure_parameter_decay()
+            params.append(
+                {
+                    "params": [
+                        p for pn, p in self.named_parameters() if "history_net" not in pn
+                    ]
+                }
+            )
+            # NOTE: Make sure we didn't exclude any parameters.
+            assert sum(p.numel() for group in params for p in group["params"]) == sum(p.numel() for p in self.parameters())
+            return params
+        return self.parameters()

@@ -4,9 +4,10 @@ from torch.nn.utils import clip_grad_norm_
 from ddiffpg.models.mlp import RNDModel
 from ddiffpg.utils.torch_util import RunningMeanStd
 
+#TODO(velocity-space-novelty): using the positional cosine embeddings for wheel velocities will not be optimal
 
 class IntrinsicM:
-    def __init__(self, obs_dim, type='noveld', env_name=None, normalize=True, pos_enc=True, L=10, warm_up=1000, device='cuda'):
+    def __init__(self, obs_dim, type='noveld', env_name=None, normalize=True, pos_enc=True, L=10, warm_up=1000, fused_adam_w=False, device='cuda'):
         self.obs_dim = obs_dim
         self.type = type
         self.env_name = env_name
@@ -17,17 +18,20 @@ class IntrinsicM:
         self.warm_up = warm_up
         self.L = L
         if self.pos_enc:
-            if 'antmaze' in self.env_name: # encode ant 2d pos
+            if 'Orpheus' in self.env_name: # encode four wheel velocities
+                # NOTE: Four wheel velocities from observations.
+                input_dims = 4
+            elif 'antmaze' in self.env_name: # encode ant 2d pos
                 input_dims = 2
-                dims = 2
             else:  # encode end effector 3d pos
-                input_dims = 2
-                dims = 3
-            self.embedder, dim = get_embedder(self.L, input_dims=input_dims)
-            self.rnd_model = RNDModel(self.obs_dim[0] + dims * 2 * L).to(self.device)
+                input_dims = 3
+            self.embedder, output_dims = get_embedder(self.L, input_dims=input_dims)
+            # if we include input in embeddings, otherwise just: (input_dims * 2 * L)
+            assert output_dims == (input_dims + input_dims * 2 * L)
+            self.rnd_model = RNDModel(self.obs_dim - input_dims + output_dims).to(self.device)
         else:
             self.rnd_model = RNDModel(self.obs_dim).to(self.device)
-        self.rnd_optimizer = torch.optim.AdamW(self.rnd_model.parameters(), 1e-4)
+        self.rnd_optimizer = torch.optim.AdamW(self.rnd_model.parameters(), 1e-4, fused=fused_adam_w)
         self.rnd_rms = RunningMeanStd(shape=(1), device=self.device)
 
     def compute_reward(self, obs, next_obs=None):
@@ -86,12 +90,15 @@ class IntrinsicM:
         return grad_norm
     
     def encode_obs(self, obs):
+        if 'Orpheus' in self.env_name: # encode four wheel velocities
+            emb = self.embedder(obs[:, 5:9])
+            return torch.cat([obs[:, :5], emb, obs[:, 9:]], dim=1)
         if 'antmaze' in self.env_name: # encode ant 2d pos
             pos = self.embedder(obs[:, :2])
             return torch.cat([pos, obs[:, 2:]], dim=1)
-        else:  # encode end effector 3d pos
-            pos = self.embedder(obs[:, :3])
-            return torch.cat([pos, obs[:, 3:]], dim=1)
+        # encode end effector 3d pos
+        pos = self.embedder(obs[:, :3])
+        return torch.cat([pos, obs[:, 3:]], dim=1)
 
 
 def positional_encoding(x, L=10):

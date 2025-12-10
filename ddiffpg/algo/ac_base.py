@@ -1,3 +1,4 @@
+import inspect
 from dataclasses import dataclass
 from typing import Any
 
@@ -9,7 +10,8 @@ from ddiffpg.utils.common import load_class_from_path
 from ddiffpg.models import model_name_to_path
 from ddiffpg.utils.common import Tracker
 from ddiffpg.utils.torch_util import RunningMeanStd
-from ddiffpg.models.diffusion_mlp import DiffusionPolicy
+from ddiffpg.models.gpt2 import GPTConfig
+from ddiffpg.utils.schedule_util import CosineWarmupSchedule
 
 
 @dataclass
@@ -18,28 +20,98 @@ class ActorCriticBase:
     cfg: DictConfig
 
     def __post_init__(self):
+        if self.cfg.algo.fused_adam_w is None:
+            fused_available = 'fused' in inspect.signature(torch.optim.AdamW).parameters
+            self.cfg.algo.fused_adam_w = fused_available and 'cuda' in self.cfg.device
+        if self.cfg.algo.fused_adam is None:
+            fused_available = 'fused' in inspect.signature(torch.optim.Adam).parameters
+            self.cfg.algo.fused_adam = fused_available and 'cuda' in self.cfg.device
+
         self.obs = None
-        self.obs_dim = self.env.observation_space.shape
+        self.obs_hist = None
+        self.obs_dim = self.env.observation_space.shape[0]
+        self.obs_hist_dim = None
+        if self.cfg.use_obs_history:
+            self.obs_hist_dim = (self.env.observation_tracker.shape[1], self.env.observation_tracker.shape[2])
         self.action_dim = self.env.action_space.shape[0]
         self.max_episode_len = self.env.max_episode_length
+        self.actor_lr = self.cfg.algo.actor_lr
         act_class = load_class_from_path(self.cfg.algo.act_class,
                                          model_name_to_path[self.cfg.algo.act_class])
         cri_class = load_class_from_path(self.cfg.algo.cri_class,
                                          model_name_to_path[self.cfg.algo.cri_class])
-        if self.cfg.algo.name == "DDiffPG":
-            obs_dim = self.obs_dim[0] + self.cfg.algo.embedding_dim
-            self.actor = DiffusionPolicy(obs_dim, self.action_dim, self.cfg.diffusion.diffusion_iter).to(self.cfg.device)
+        #TODO: decide if we should apply the lr schedule and betas globally or limit to just the transformer params like decay
+        act_use_lr_scheduler: bool = False
+        betas = (0.9, 0.999) # default if we're not training a transformer
+        gpt_config = None
+        if self.cfg.algo.name == "DTDiffPG":
+            act_use_lr_scheduler = True
+            betas = (0.9, 0.95)
+            gpt_encoder=GPTConfig(
+                block_size=self.cfg.observation_history_len,
+                n_layer=self.cfg.algo.gpt_encoder.n_layer,
+                n_head=self.cfg.algo.gpt_encoder.n_head,
+                n_embd=self.cfg.algo.gpt_encoder.n_embd,
+                dropout=self.cfg.algo.gpt_encoder.dropout,
+                bias=self.cfg.algo.gpt_encoder.bias,
+                weight_decay=self.cfg.algo.gpt_encoder.weight_decay,
+                use_weight_decay=self.cfg.algo.gpt_encoder.use_weight_decay,
+            )
+            gpt_decoder=GPTConfig(
+                block_size=self.cfg.algo.horizon_len,
+                n_layer=self.cfg.algo.gpt_decoder.n_layer,
+                n_head=self.cfg.algo.gpt_decoder.n_head,
+                n_embd=self.cfg.algo.gpt_decoder.n_embd,
+                dropout=self.cfg.algo.gpt_decoder.dropout,
+                bias=self.cfg.algo.gpt_decoder.bias,
+                weight_decay=self.cfg.algo.gpt_decoder.weight_decay,
+                use_weight_decay=self.cfg.algo.gpt_decoder.use_weight_decay,
+            )
+            self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.algo.embedding_dim, self.cfg.diffusion.diffusion_iter,
+                                   gpt_decoder, gpt_encoder, self.cfg.algo.target_horizon_len, device=self.cfg.device).to(self.cfg.device)
+        elif self.cfg.algo.name == "DDiffPG":
+            if self.cfg.use_obs_history:
+                act_use_lr_scheduler = True
+                betas = (0.9, 0.95)
+                gpt_config=GPTConfig(
+                    block_size=self.cfg.observation_history_len,
+                    n_layer=self.cfg.algo.gpt.n_layer,
+                    n_head=self.cfg.algo.gpt.n_head,
+                    n_embd=self.cfg.algo.gpt.n_embd,
+                    dropout=self.cfg.algo.gpt.dropout,
+                    bias=self.cfg.algo.gpt.bias,
+                    weight_decay=self.cfg.algo.gpt.weight_decay,
+                    use_weight_decay=self.cfg.algo.gpt.use_weight_decay,
+                )
+            self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.algo.embedding_dim, self.cfg.diffusion.diffusion_iter, gpt_config=gpt_config,
+                                   device=self.cfg.device).to(self.cfg.device)
         elif self.cfg.algo.name == "DIPO":
-            self.actor = DiffusionPolicy(self.obs_dim, self.action_dim, self.cfg.diffusion.diffusion_iter).to(self.cfg.device)
+            self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.diffusion.diffusion_iter, device=self.cfg.device).to(self.cfg.device)
         elif self.cfg.algo.name == "DiffQ":
-            from ddiffpg.models.baseline_models import Diffusion, Consistency, MLP
-            self.model = MLP(state_dim=self.obs_dim[0], action_dim=self.action_dim, device=self.cfg.device)
-            self.actor = Diffusion(state_dim=self.obs_dim[0], action_dim=self.action_dim, model=self.model, max_action=1.0,
-                              beta_schedule="vp", n_timesteps=self.cfg.diffusion.diffusion_iter,).to(self.cfg.device)
-            # self.actor = Consistency(state_dim=self.obs_dim[0], action_dim=self.action_dim, model=self.model, max_action=1.0,
-            #                     n_timesteps=self.cfg.diffusion.diffusion_iter,).to(self.cfg.device)
+            from ddiffpg.models.baseline_models import MLP
+            self.model = MLP(state_dim=self.obs_dim, action_dim=self.action_dim, device=self.cfg.device).to(self.cfg.device)
+            self.actor = act_class(state_dim=self.obs_dim, action_dim=self.action_dim, model=self.model, max_action=1.0,
+                              beta_schedule="vp", n_timesteps=self.cfg.diffusion.diffusion_iter, device=self.cfg.device).to(self.cfg.device)
+        elif self.cfg.algo.name == "ConsistAC":
+            from ddiffpg.models.baseline_models import MLP
+            self.model = MLP(state_dim=self.obs_dim, action_dim=self.action_dim, device=self.cfg.device).to(self.cfg.device)
+            self.actor = act_class(state_dim=self.obs_dim, action_dim=self.action_dim, model=self.model, max_action=1.0,
+                                n_timesteps=self.cfg.diffusion.diffusion_iter, device=self.cfg.device).to(self.cfg.device)
         else:
-            self.actor = act_class(self.obs_dim, self.action_dim).to(self.cfg.device)
+            if self.cfg.use_obs_history:
+                act_use_lr_scheduler = True
+                betas = (0.9, 0.95)
+                gpt_config=GPTConfig(
+                    block_size=self.cfg.observation_history_len,
+                    n_layer=self.cfg.algo.gpt.n_layer,
+                    n_head=self.cfg.algo.gpt.n_head,
+                    n_embd=self.cfg.algo.gpt.n_embd,
+                    dropout=self.cfg.algo.gpt.dropout,
+                    bias=self.cfg.algo.gpt.bias,
+                    weight_decay=self.cfg.algo.gpt.weight_decay,
+                    use_weight_decay=self.cfg.algo.gpt.use_weight_decay,
+                )
+            self.actor = act_class(self.obs_dim, self.action_dim, gpt_config=gpt_config, device=self.cfg.device).to(self.cfg.device)
 
         if self.cfg.algo.cri_class == "DistributionalDoubleQ":
             self.critic = cri_class(self.obs_dim, self.action_dim, 
@@ -48,9 +120,9 @@ class ActorCriticBase:
                                     num_atoms=self.cfg.algo.num_atoms,
                                     device=self.cfg.device).to(self.cfg.device)
         else:
-            self.critic = cri_class(self.obs_dim, self.action_dim).to(self.cfg.device)
-        self.actor_optimizer = torch.optim.AdamW(self.actor.parameters(), self.cfg.algo.actor_lr)
-        self.critic_optimizer = torch.optim.AdamW(self.critic.parameters(), self.cfg.algo.critic_lr)
+            self.critic = cri_class(self.obs_dim, self.action_dim, device=self.cfg.device).to(self.cfg.device)
+        self.actor_optimizer = torch.optim.AdamW(self.actor.configure_parameter_decay(), self.cfg.algo.actor_lr, betas, fused=self.cfg.algo.fused_adam_w)
+        self.critic_optimizer = torch.optim.AdamW(self.critic.parameters(), self.cfg.algo.critic_lr, fused=self.cfg.algo.fused_adam_w)
         self.return_tracker = Tracker(self.cfg.algo.tracker_len)
         self.step_tracker = Tracker(self.cfg.algo.tracker_len)
         self.current_returns = torch.zeros(self.cfg.num_envs, dtype=torch.float32, device=self.cfg.device)
@@ -62,9 +134,17 @@ class ActorCriticBase:
             self.obs_rms = RunningMeanStd(shape=self.obs_dim, device=self.device)
         else:
             self.obs_rms = None
+        
+        self.act_lr_scheduler = None
+        if act_use_lr_scheduler:
+            # using 1000 warmup steps as in diffusion_policy
+            self.act_lr_scheduler = CosineWarmupSchedule(warmup_steps=self.cfg.algo.actor_lr_warmup_steps,
+                                                         max_steps=self.cfg.max_step,
+                                                         min_val=0.1 * self.cfg.algo.actor_lr,
+                                                         max_val=self.cfg.algo.actor_lr)
 
     def reset_agent(self):
-        self.obs = self.env.reset()
+        self.obs, self.obs_hist = self.env.reset()
 
     def update_tracker(self, reward, done):
         self.current_returns += reward
@@ -100,3 +180,9 @@ class ActorCriticBase:
     def update_noise(self):
         if self.noise_scheduler is not None:
             self.noise_scheduler.step()
+    
+    def update_actor_lr(self, step):
+        if self.act_lr_scheduler is not None:
+            self.actor_lr = self.act_lr_scheduler.val(step)
+            for param_group in self.actor_optimizer.param_groups:
+                param_group['lr'] = self.actor_lr

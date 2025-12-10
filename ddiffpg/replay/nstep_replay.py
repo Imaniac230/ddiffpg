@@ -1,6 +1,8 @@
 import torch
 from ddiffpg.replay.simple_replay import create_buffer
 
+#NOTE: Observation history added only to pass the data through with nstep=1.
+
 
 class NStepReplay:
     def __init__(self, obs_dim: int,
@@ -8,21 +10,22 @@ class NStepReplay:
                  num_envs: int = 1,
                  nstep: int = 3,
                  device: str = 'cuda',
-                 gamma: float = 0.99
+                 gamma: float = 0.99,
+                 obs_hist_dim=None,
                  ):
         self.num_envs = num_envs
         self.nstep = nstep
         ret = create_buffer(capacity=(self.num_envs, self.nstep),
-                            obs_dim=obs_dim, action_dim=action_dim,
+                            obs_dim=obs_dim, obs_hist_dim=obs_hist_dim, action_dim=action_dim,
                             device=device)
         self.nstep_buf_obs, self.nstep_buf_action, self.nstep_buf_next_obs, \
-        self.nstep_buf_reward, self.nstep_buf_done = ret
+        self.nstep_buf_reward, self.nstep_buf_done, _, _ = ret
         self.nstep_count = 0
         self.gamma = gamma
         self.gamma_array = torch.tensor([self.gamma ** i for i in range(self.nstep)]).to(device).view(-1, 1)
 
     @torch.no_grad()
-    def add_to_buffer(self, obs, actions, rewards, next_obs, dones):
+    def add_to_buffer(self, obs, actions, rewards, next_obs, dones, obs_hist=None, next_obs_hist=None):
         if self.nstep > 1:
             obs_list, action_list, reward_list, next_obs_list, done_list = list(), list(), list(), list(), list()
             for i in range(obs.shape[1]):
@@ -47,7 +50,7 @@ class NStepReplay:
 
             return torch.cat(obs_list), torch.cat(action_list), torch.cat(reward_list), torch.cat(next_obs_list), torch.cat(done_list)
         else:
-            return obs, actions, rewards, next_obs, dones
+            return obs, actions, rewards, next_obs, dones, obs_hist, next_obs_hist
 
     def fifo_shift(self, queue, new_tensor):
         queue = torch.cat((queue[:, 1:], new_tensor.unsqueeze(1)), dim=1)

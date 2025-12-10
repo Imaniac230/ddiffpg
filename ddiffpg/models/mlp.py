@@ -8,6 +8,7 @@ from torch.distributions import Independent
 from torch.distributions import Normal
 
 from ddiffpg.utils.torch_util import SquashedNormal
+from ddiffpg.models.gpt2 import LatentTemporalTransformer
 
 
 def create_simple_mlp(in_dim, out_dim, hidden_layers, act=nn.ELU):
@@ -37,10 +38,11 @@ class MLPNet(nn.Module):
 
 class DiagGaussianMLPPolicy(MLPNet):
     def __init__(self, state_dim, act_dim, hidden_layers=None,
-                 init_log_std=0.):
+                 init_log_std=0., device="cuda"):
         super().__init__(in_dim=state_dim,
                          out_dim=act_dim,
                          hidden_layers=hidden_layers)
+        self.device = device
         self.logstd = nn.Parameter(torch.full((act_dim,), init_log_std))
 
     def forward(self, x, sample=True):
@@ -71,48 +73,75 @@ class DiagGaussianMLPPolicy(MLPNet):
 
 
 class TanhDiagGaussianMLPPolicy(MLPNet):
-    def __init__(self, state_dim, act_dim, hidden_layers=None):
-        super().__init__(in_dim=state_dim,
+    def __init__(self, state_dim, act_dim, hidden_layers=None, gpt_config=None, history_latent=256, device="cuda"):
+        super().__init__(in_dim=state_dim + (history_latent if gpt_config is not None else 0),
                          out_dim=act_dim * 2,
                          hidden_layers=hidden_layers)
+        self.device = device
+        self.gpt_config = gpt_config
+        if gpt_config is not None:
+            self.history_net = LatentTemporalTransformer(gpt_config, state_dim, history_latent)
         self.log_sqrt_2pi = np.log(np.sqrt(2 * np.pi))
         self.log_std_min = -5
         self.log_std_max = 5
 
-    def forward(self, state: Tensor, sample: bool = False) -> Tensor:
-        return self.get_actions(state, sample=sample)
+    def forward(self, state: Tensor, state_hist=None, sample: bool = False) -> Tensor:
+        return self.get_actions(state, state_hist, sample=sample)
 
-    def get_actions(self, state: Tensor, sample=True) -> Tensor:
-        dist = self.get_action_dist(state)
+    def get_actions(self, state: Tensor, state_hist=None, sample=True) -> Tensor:
+        dist = self.get_action_dist(state, state_hist)
         if sample:
             actions = dist.rsample()
         else:
             actions = dist.mean
         return actions
 
-    def get_action_dist(self, state: Tensor):
+    def get_action_dist(self, state: Tensor, state_hist=None):
+        if state_hist is not None:
+            state_hist = self.history_net(state_hist)
+            state = torch.cat([state, state_hist], dim=-1)
         mu, log_std = self.net(state).chunk(2, dim=-1)
         std = log_std.clamp(self.log_std_min, self.log_std_max).exp()
         dist = SquashedNormal(mu, std)
         return dist
 
-    def get_actions_logprob(self, state: Tensor):
-        dist = self.get_action_dist(state)
+    def get_actions_logprob(self, state: Tensor, state_hist=None):
+        dist = self.get_action_dist(state, state_hist)
         actions = dist.rsample()
         log_prob = dist.log_prob(actions).sum(-1, keepdim=True)
         return actions, dist, log_prob
 
+    def configure_parameter_decay(self):
+        if self.gpt_config is not None and self.gpt_config.use_weight_decay:
+            params = self.history_net.configure_parameter_decay()
+            params.append(
+                {
+                    "params": [
+                        p for pn, p in self.named_parameters() if "history_net" not in pn
+                    ]
+                }
+            )
+            # NOTE: Make sure we didn't exclude any parameters.
+            assert sum(p.numel() for group in params for p in group["params"]) == sum(p.numel() for p in self.parameters())
+            return params
+        return self.parameters()
+
 
 class TanhMLPPolicy(MLPNet):
+    def __init__(self, state_dim, act_dim, device="cuda"):
+        super().__init__(state_dim, act_dim)
+        self.device = device
+
     def forward(self, state):
         return super().forward(state).tanh()
 
 
 class DoubleQ(nn.Module):
-    def __init__(self, state_dim, act_dim):
+    def __init__(self, state_dim, act_dim, device="cuda"):
         super().__init__()
         if isinstance(state_dim, Sequence):
             state_dim = state_dim[0]
+        self.device = device
         self.net_q1 = MLPNet(in_dim=state_dim + act_dim, out_dim=1)
         self.net_q2 = MLPNet(in_dim=state_dim + act_dim, out_dim=1)
 

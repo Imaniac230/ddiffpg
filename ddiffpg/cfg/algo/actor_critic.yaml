@@ -7,3 +7,6 @@ tracker_len: 500
 obs_norm: False
 value_norm: False
 handle_timeout: True
+actor_lr_warmup_steps: 1000 # using 1000, same as diffusion_policy
+fused_adam_w: null
+fused_adam: null

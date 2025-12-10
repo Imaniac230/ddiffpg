@@ -36,10 +36,14 @@ class AgentDIPO(ActorCriticBase):
         else:
             self.noise_scheduler = None
 
+        #NOTE: This is not actually used in the DDiffPG agent and the baselines use a default config of nstep=1,
+        # which just passes the same data back without any changes. So we'll need to update this with the observation history
+        # only if we'll actually want to start using the N-step discounted rewards in the baselines.
         self.n_step_buffer = NStepReplay(self.obs_dim,
                                          self.action_dim,
                                          self.cfg.num_envs,
                                          self.cfg.algo.nstep,
+                                         obs_hist_dim=self.obs_hist_dim,
                                          device=self.device)
         if 'antmaze' in self.cfg.env.name:
             self.pos_history = DensityTracker(self.cfg.env.env_kwargs, resolution=self.cfg.env.resolution)

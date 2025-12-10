@@ -14,6 +14,8 @@ log_freq: 2
 eval_freq: 100
 max_step: 4000000
 max_time: 3600 # in seconds
+observation_history_len: 5
+use_obs_history: False
 
 artifact: null
 env:

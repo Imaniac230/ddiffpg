@@ -20,17 +20,20 @@ class AgentSAC(ActorCriticBase):
         self.critic_target = deepcopy(self.critic)
         self.actor_target = deepcopy(self.actor) if not self.cfg.algo.no_tgt_actor else self.actor
 
-        self.obs = None
         if self.cfg.algo.alpha is None:
             self.log_alpha = nn.Parameter(torch.zeros(1, device=self.device))
-            self.alpha_optim = torch.optim.AdamW([self.log_alpha], lr=self.cfg.algo.alpha_lr)
+            self.alpha_optim = torch.optim.AdamW([self.log_alpha], lr=self.cfg.algo.alpha_lr, fused=self.cfg.algo.fused_adam_w)
 
         self.target_entropy = -self.action_dim
 
+        #NOTE: This is not actually used in the DDiffPG agent and the baselines use a default config of nstep=1,
+        # which just passes the same data back without any changes. So we'll need to update this with the observation history
+        # only if we'll actually want to start using the N-step discounted rewards in the baselines.
         self.n_step_buffer = NStepReplay(self.obs_dim,
                                          self.action_dim,
                                          self.cfg.num_envs,
                                          self.cfg.algo.nstep,
+                                         obs_hist_dim=self.obs_hist_dim,
                                          device=self.device)
         
         if 'antmaze' in self.cfg.env.name:
@@ -41,6 +44,7 @@ class AgentSAC(ActorCriticBase):
                                     normalize=self.cfg.intrinsic.normalize,
                                     pos_enc=self.cfg.intrinsic.pos_enc,
                                     L=self.cfg.intrinsic.L,
+                                    fused_adam_w=self.cfg.algo.fused_adam_w,
                                     device=self.device)
         
     def get_alpha(self, detach=True, scalar=False):
@@ -54,10 +58,10 @@ class AgentSAC(ActorCriticBase):
             alpha = self.cfg.algo.alpha
         return alpha
 
-    def get_actions(self, obs, sample=True):
+    def get_actions(self, obs, obs_hist=None, sample=True):
         if self.cfg.algo.obs_norm:
             obs = self.obs_rms.normalize(obs)
-        actions = self.actor.get_actions(obs, sample=sample)
+        actions = self.actor.get_actions(obs, obs_hist, sample=sample)
         return actions
 
     @torch.no_grad()
@@ -68,18 +72,24 @@ class AgentSAC(ActorCriticBase):
         traj_rewards = torch.empty((self.cfg.num_envs, timesteps), device=self.device)
         traj_next_obs = torch.empty((self.cfg.num_envs, timesteps) + (*obs_dim,), device=self.device)
         traj_dones = torch.empty((self.cfg.num_envs, timesteps), device=self.device)
+        traj_obs_hist = None
+        traj_next_obs_hist = None
+        if self.obs_hist_dim is not None:
+            traj_obs_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
+            traj_next_obs_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
 
         obs = self.obs
+        obs_hist = self.obs_hist
         for i in range(timesteps):
             if self.cfg.algo.obs_norm:
                 self.obs_rms.update(obs)
             if random:
-                action = torch.rand((self.cfg.num_envs, self.action_dim),
-                                    device=self.cfg.device) * 2.0 - 1.0
+                #NOTE: Using the built-in env action space sampler instead of a customized function here.
+                action = torch.tensor(env.env.action_space.sample(), device=self.cfg.device)
             else:
-                action = self.get_actions(obs, sample=True)
+                action = self.get_actions(obs, obs_hist, sample=True)
 
-            next_obs, reward, done, info = env.step(action)
+            next_obs, reward, done, next_obs_hist, info = env.step(action)
             self.update_tracker(reward, done)
 
             # to draw exploration density
@@ -94,12 +104,18 @@ class AgentSAC(ActorCriticBase):
             traj_dones[:, i] = done
             traj_rewards[:, i] = reward
             traj_next_obs[:, i] = next_obs
+            if traj_obs_hist is not None and obs_hist is not None:
+                traj_obs_hist[:, i] = obs_hist
+            if traj_next_obs_hist is not None and next_obs_hist is not None:
+                traj_next_obs_hist[:, i] = next_obs_hist
             obs = next_obs
+            obs_hist = next_obs_hist
         self.obs = obs
+        self.obs_hist = obs_hist
 
         traj_rewards = self.cfg.algo.reward_scale * traj_rewards.reshape(self.cfg.num_envs, timesteps, 1)
         traj_dones = traj_dones.reshape(self.cfg.num_envs, timesteps, 1)
-        data = self.n_step_buffer.add_to_buffer(traj_obs, traj_actions, traj_rewards, traj_next_obs, traj_dones)
+        data = self.n_step_buffer.add_to_buffer(traj_obs, traj_actions, traj_rewards, traj_next_obs, traj_dones, traj_obs_hist, traj_next_obs_hist)
 
         return data, timesteps * self.cfg.num_envs
 
@@ -107,7 +123,7 @@ class AgentSAC(ActorCriticBase):
         critic_loss_list = list()
         actor_loss_list = list()
         for i in range(self.cfg.algo.update_times):
-            obs, action, _, reward, next_obs, done = memory.sample_batch(self.cfg.algo.batch_size)
+            obs, action, _, reward, next_obs, done, obs_hist, next_obs_hist = memory.sample_batch(self.cfg.algo.batch_size)
             # intrinsic reward
             reward_intrinsic = self.intrinsic.compute_reward(obs, next_obs)
             reward = reward + reward_intrinsic
@@ -115,7 +131,7 @@ class AgentSAC(ActorCriticBase):
             if self.cfg.algo.obs_norm:
                 obs = self.obs_rms.normalize(obs)
                 next_obs = self.obs_rms.normalize(next_obs)
-            critic_loss, critic_grad_norm = self.update_critic(obs, action, reward, next_obs, done)
+            critic_loss, critic_grad_norm = self.update_critic(obs, action, reward, next_obs, done, next_obs_hist)
             critic_loss_list.append(critic_loss)
 
             # update RND
@@ -126,7 +142,7 @@ class AgentSAC(ActorCriticBase):
             else:
                 raise NotImplementedError
 
-            actor_loss, actor_grad_norm = self.update_actor(obs)
+            actor_loss, actor_grad_norm = self.update_actor(obs, obs_hist)
             actor_loss_list.append(actor_loss)
 
             soft_update(self.critic_target, self.critic, self.cfg.algo.tau)
@@ -144,9 +160,9 @@ class AgentSAC(ActorCriticBase):
             log_info["train/state_coverage"] = self.pos_history.get_density()
         return log_info
 
-    def update_critic(self, obs, action, reward, next_obs, done):
+    def update_critic(self, obs, action, reward, next_obs, done, next_obs_hist=None):
         with torch.no_grad():
-            next_actions, _, log_prob = self.actor.get_actions_logprob(next_obs)
+            next_actions, _, log_prob = self.actor.get_actions_logprob(next_obs, next_obs_hist)
             target_Q = self.critic_target.get_q_min(next_obs, next_actions) - self.get_alpha() * log_prob
             target_Q = reward + (1 - done) * (self.cfg.algo.gamma ** self.cfg.algo.nstep) * target_Q
         current_Q1, current_Q2 = self.critic.get_q1_q2(obs, action)
@@ -154,9 +170,9 @@ class AgentSAC(ActorCriticBase):
         grad_norm = self.optimizer_update(self.critic_optimizer, critic_loss)
         return critic_loss.item(), grad_norm
 
-    def update_actor(self, obs):
+    def update_actor(self, obs, obs_hist=None):
         self.critic.requires_grad_(False)
-        actions, _, log_prob = self.actor.get_actions_logprob(obs)
+        actions, _, log_prob = self.actor.get_actions_logprob(obs, obs_hist)
         Q = self.critic.get_q_min(obs, actions)
         actor_loss = (self.get_alpha() * log_prob - Q).mean()
         grad_norm = self.optimizer_update(self.actor_optimizer, actor_loss)

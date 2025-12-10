@@ -1,19 +1,19 @@
 defaults:
   - actor_critic.yaml
   - _self_
+  - gpt: gpt.yaml
 
 name: "DIPO"
 horizon_len: 1
 memory_size: 1e6
-batch_size: 4096
 nstep: 1
 tau: 0.05
 gamma: 0.99
 warm_up: 32
-act_class: TanhMLPPolicy
+act_class: DiffusionPolicy
 cri_class: DistributionalDoubleQ
 
-update_times: 8
+update_times: 32
 no_tgt_actor: True
 
 noise:

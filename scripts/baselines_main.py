@@ -5,7 +5,13 @@ import gym
 import gymnasium
 import numpy as np
 import torch
+import json
+import time
+import datetime
 from omegaconf import DictConfig
+from loguru import logger
+from PIL import Image
+from pathlib import Path
 
 import ddiffpg
 from ddiffpg.algo import alg_name_to_path
@@ -26,8 +32,18 @@ from ddiffpg.utils.plot_util import plot_traj
 def main(cfg: DictConfig):
     cfg = preprocess_cfg(cfg, if_ddiffpg=False)
     set_random_seed(cfg.seed)
-    capture_keyboard_interrupt()
-    wandb_run = init_wandb(cfg)
+    # capture_keyboard_interrupt()
+    # wandb_run = init_wandb(cfg)
+    Path('models').mkdir(parents=True, exist_ok=True)
+    Path('images').mkdir(parents=True, exist_ok=True)
+    Path('stats').mkdir(parents=True, exist_ok=True)
+    stats_file: str = "stats/stats.jsonl"
+    time_file: str = "stats/time.txt"
+    start_time = time.time()
+    with open(stats_file, "w") as f:
+        f.write("")
+    with open(time_file, "w") as f:
+        f.write(f"train start: {datetime.datetime.now():%Y-%m-%d %H:%M:%S}\n")
     
     if 'antmaze' in cfg.env.name:
         env = gym.make(cfg.env.name, reward_type=cfg.env.reward_type, random_init=cfg.env.random_init)
@@ -64,6 +80,7 @@ def main(cfg: DictConfig):
         memory = ReplayBuffer(capacity=int(cfg.algo.memory_size),
                               obs_dim=agent.obs_dim,
                               action_dim=agent.action_dim,
+                              obs_hist_dim=agent.obs_hist_dim,
                               device=cfg.device)
         trajectory, steps = agent.explore_env(env, cfg.algo.warm_up, random=True)
         if trajectory is not None:
@@ -80,13 +97,13 @@ def main(cfg: DictConfig):
             current_returns = torch.zeros(num_envs, dtype=torch.float32, device=cfg.device)
             current_lengths = torch.zeros(num_envs, dtype=torch.float32, device=cfg.device)
             traj_states = []
-            obs = eval_env.reset()
+            obs, obs_hist = eval_env.reset()
             for i_step in range(max_step):  # run an episode
                 if cfg.algo.obs_norm:
-                    action = actor(normalizer.normalize(obs))
+                    action = actor(normalizer.normalize(obs), obs_hist)
                 else:
-                    action = actor(obs).detach()
-                next_obs, reward, done, info = eval_env.step(action)
+                    action = actor(obs, obs_hist).detach()
+                next_obs, reward, done, next_obs_hist, info = eval_env.step(action)
                 current_returns += reward
                 current_lengths += 1
                 traj_states.append(obs[:, :2].cpu().numpy())
@@ -96,6 +113,7 @@ def main(cfg: DictConfig):
                 current_returns[env_done_indices] = 0
                 current_lengths[env_done_indices] = 0
                 obs = next_obs
+                obs_hist = next_obs_hist
 
             ret_mean = return_tracker.mean()
             step_mean = step_tracker.mean()
@@ -104,31 +122,45 @@ def main(cfg: DictConfig):
             
             if 'antmaze' in cfg.env.name:
                 img = plot_traj(env_kwargs, np.concatenate(traj_states, axis=0))
-                img = wandb.Image(img)
-                wandb.log({'eval/map': img})
+                # img = wandb.Image(img)
+                # wandb.log({'eval/map': img})
+                Image.fromarray(img).save("images/eval_map.png")
 
             if iter_t % (cfg.eval_freq * 5) == 0:
                 if 'antmaze' in cfg.env.name:
                     explore_img = agent.pos_history.plot_heatmap()
-                    explore_img = wandb.Image(explore_img)
-                    wandb.log({'exploration_map': explore_img})
+                    # explore_img = wandb.Image(explore_img)
+                    # wandb.log({'exploration_map': explore_img})
+                    Image.fromarray(explore_img).save("images/exploration_map.png")
                 
-                save_model(path=f"{wandb_run.dir}/model.pth",
+                save_model(path="models/model.pth",
                        actor=actor.state_dict(),
                        critic=agent.critic.state_dict(),
                        rms=normalizer.get_states() if cfg.algo.obs_norm else None,
-                       wandb_run=wandb_run,
                        ret_max=f'{ret_mean}',
                        embedding=None,
                        coverage=agent.pos_history.mat if 'antmaze' in cfg.env.name else None,
+                    #    wandb_run=wandb_run,
                        )
 
-            wandb.log({'eval/return': ret_mean,
-                       'eval/episode_length': step_mean,
-                       })
+            # wandb.log({'eval/return': ret_mean,
+            #            'eval/episode_length': step_mean,
+            #            })
+            eval_info = {
+                "eval/return": ret_mean.item(),
+                "eval/episode_length": step_mean.item(),
+                "global_steps": global_steps,
+            }
+            with open(stats_file, "a") as f:
+                json.dump(eval_info, f)
+                f.write("\n")
+            eval_info = {k: f"{v:.4f}" if isinstance(v, float) else v for k, v in eval_info.items()}
+            logger.info(f'{eval_info}')
         
         trajectory, steps = agent.explore_env(env, cfg.algo.horizon_len, random=False)
         global_steps += steps
+
+        agent.update_actor_lr(global_steps)
         
         if is_off_policy:
             if trajectory is not None:
@@ -138,8 +170,16 @@ def main(cfg: DictConfig):
             log_info = agent.update_net(trajectory)
 
         if iter_t % cfg.log_freq == 0:
+            log_info["train/actor_lr"] = agent.actor_lr
             log_info['global_steps'] = global_steps
-            wandb.log(log_info, step=global_steps)
+            log_info['total_time'] = time.time() - start_time
+            # wandb.log(log_info, step=global_steps)
+            log_info = {k: v.item() if hasattr(v, 'item') else v for k, v in log_info.items()}
+            with open(stats_file, "a") as f:
+                json.dump(log_info, f)
+                f.write("\n")
+            log_info = {k: f"{v:.4f}" if isinstance(v, float) else v for k, v in log_info.items()}
+            logger.info(f'{log_info}')
 
         if global_steps > cfg.max_step:
             break
