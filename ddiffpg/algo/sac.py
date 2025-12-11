@@ -121,18 +121,25 @@ class AgentSAC(ActorCriticBase):
 
     def update_net(self, memory):
         critic_loss_list = list()
+        critic_grad_list = list()
         actor_loss_list = list()
+        actor_grad_list = list()
+        dynamic_loss_list = list()
+        dynamic_grad_list = list()
+        reward_intrinsic_list = list()
         for i in range(self.cfg.algo.update_times):
             obs, action, _, reward, next_obs, done, obs_hist, next_obs_hist = memory.sample_batch(self.cfg.algo.batch_size)
             # intrinsic reward
             reward_intrinsic = self.intrinsic.compute_reward(obs, next_obs)
             reward = reward + reward_intrinsic
+            reward_intrinsic_list.append(reward_intrinsic.mean().item())
 
             if self.cfg.algo.obs_norm:
                 obs = self.obs_rms.normalize(obs)
                 next_obs = self.obs_rms.normalize(next_obs)
             critic_loss, critic_grad_norm = self.update_critic(obs, action, reward, next_obs, done, next_obs_hist)
             critic_loss_list.append(critic_loss)
+            critic_grad_list.append(critic_grad_norm)
 
             # update RND
             if self.cfg.intrinsic.type == 'rnd':
@@ -141,9 +148,12 @@ class AgentSAC(ActorCriticBase):
                 dynamic_loss, dynamic_grad_norm = self.intrinsic.update(torch.cat([obs, next_obs]))
             else:
                 raise NotImplementedError
+            dynamic_loss_list.append(dynamic_loss)
+            dynamic_grad_list.append(dynamic_grad_norm)
 
             actor_loss, actor_grad_norm = self.update_actor(obs, obs_hist)
             actor_loss_list.append(actor_loss)
+            actor_grad_list.append(actor_grad_norm)
 
             soft_update(self.critic_target, self.critic, self.cfg.algo.tau)
             if not self.cfg.algo.no_tgt_actor:
@@ -152,8 +162,13 @@ class AgentSAC(ActorCriticBase):
         log_info = {
             "train/critic_loss": np.mean(critic_loss_list),
             "train/actor_loss": np.mean(actor_loss_list),
+            "train/dynamic_loss": np.mean(dynamic_loss_list),
             "train/return": self.return_tracker.mean(),
             "train/episode_length": self.step_tracker.mean(),
+            "train/actor_grad": np.mean(actor_grad_list),
+            "train/critic_grad": np.mean(critic_grad_list),
+            "train/dynamic_grad": np.mean(dynamic_grad_list),
+            "train/mean_intrinsic": np.mean(reward_intrinsic_list),
             'train/alpha': self.get_alpha(scalar=True),
         }
         if 'antmaze' in self.cfg.env.name:
@@ -168,7 +183,7 @@ class AgentSAC(ActorCriticBase):
         current_Q1, current_Q2 = self.critic.get_q1_q2(obs, action)
         critic_loss = F.mse_loss(current_Q1, target_Q) + F.mse_loss(current_Q2, target_Q)
         grad_norm = self.optimizer_update(self.critic_optimizer, critic_loss)
-        return critic_loss.item(), grad_norm
+        return critic_loss.item(), grad_norm.item()
 
     def update_actor(self, obs, obs_hist=None):
         self.critic.requires_grad_(False)
@@ -181,4 +196,4 @@ class AgentSAC(ActorCriticBase):
         if self.cfg.algo.alpha is None:
             alpha_loss = (self.get_alpha(detach=False) * (-log_prob - self.target_entropy).detach()).mean()
             self.optimizer_update(self.alpha_optim, alpha_loss)
-        return actor_loss.item(), grad_norm
+        return actor_loss.item(), grad_norm.item()
