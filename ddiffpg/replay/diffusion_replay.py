@@ -252,7 +252,7 @@ class DiffusionGoalBuffer:
                     elif map_id_1 not in self.map.keys():
                         avg_len = sum(self.lengths)/len(self.lengths)
                         if 'Orpheus' in self.cfg.env.name:
-                            # TODO: why the static offset by 12, related to the maze coordinates?
+                            # TODO(clustering): why the static offset by 12, related to the maze coordinates?
                             # use four wheel velocities to do clustering
                             s1 = self.success[i].get_slice(target_len=avg_len if self.cfg.algo.use_downsampling else None)
                             s2 = self.success[j].get_slice(target_len=avg_len if self.cfg.algo.use_downsampling else None)
@@ -436,7 +436,7 @@ class DiffusionGoalBuffer:
                     if map_id_1 not in self.map.keys():
                         if "Orpheus" in self.cfg.env.name:
                             # use four wheels velocities to do clustering
-                            # TODO: why the static offset by 12, related to the maze coordinates?
+                            # TODO(clustering): why the static offset by 12, related to the maze coordinates?
                             s1 = cur_success.get_slice()
                             s2 = self.unsuccess[i].get_slice()
                         else:

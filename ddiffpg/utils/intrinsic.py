@@ -84,7 +84,7 @@ class IntrinsicM:
     def optimizer_update(self, optimizer, objective):
         optimizer.zero_grad(set_to_none=True)
         objective.backward()
-        grad_norm = clip_grad_norm_(parameters=optimizer.param_groups[0]["params"],
+        grad_norm = clip_grad_norm_(parameters=(p for g in optimizer.param_groups for p in g["params"]),
                                     max_norm=1.0)
         optimizer.step()
         return grad_norm

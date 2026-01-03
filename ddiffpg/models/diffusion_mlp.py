@@ -158,11 +158,10 @@ class DiffusionPolicy(nn.Module):
         self.state_dim = state_dim + (history_latent if gpt_config is not None else 0)
         self.action_dim = action_dim
         self.diffusion_iter = diffusion_iter
-        self.gpt_config = gpt_config
         self.device = device
 
-        if gpt_config is not None:
-            self.history_net = LatentTemporalTransformer(gpt_config, state_dim - embedding_dim, history_latent)
+        # init observation history network if used
+        self.history_net = LatentTemporalTransformer(gpt_config, state_dim - embedding_dim, history_latent) if gpt_config is not None else None
 
         # init network
         self.net = DiffusionNet(
@@ -334,17 +333,17 @@ class DiffusionPolicy(nn.Module):
         loss = nn.functional.mse_loss(noise_pred, noise)
         return loss
     
-    def configure_parameter_decay(self):
-        if self.gpt_config is not None and self.gpt_config.use_weight_decay:
-            params = self.history_net.configure_parameter_decay()
+    def configured_parameters(self):
+        if self.history_net is not None:
+            params = self.history_net.configured_parameters()
             params.append(
                 {
                     "params": [
-                        p for pn, p in self.named_parameters() if "history_net" not in pn
+                        p for pn, p in self.named_parameters() if not pn.startswith("history_net.")
                     ]
                 }
             )
-            # NOTE: Make sure we didn't exclude any parameters.
+            # NOTE: Make sure we didn't exclude or duplicate any parameters.
             assert sum(p.numel() for group in params for p in group["params"]) == sum(p.numel() for p in self.parameters())
             return params
         return self.parameters()

@@ -78,9 +78,7 @@ class TanhDiagGaussianMLPPolicy(MLPNet):
                          out_dim=act_dim * 2,
                          hidden_layers=hidden_layers)
         self.device = device
-        self.gpt_config = gpt_config
-        if gpt_config is not None:
-            self.history_net = LatentTemporalTransformer(gpt_config, state_dim, history_latent)
+        self.history_net = LatentTemporalTransformer(gpt_config, state_dim, history_latent) if gpt_config is not None else None
         self.log_sqrt_2pi = np.log(np.sqrt(2 * np.pi))
         self.log_std_min = -5
         self.log_std_max = 5
@@ -111,17 +109,17 @@ class TanhDiagGaussianMLPPolicy(MLPNet):
         log_prob = dist.log_prob(actions).sum(-1, keepdim=True)
         return actions, dist, log_prob
 
-    def configure_parameter_decay(self):
-        if self.gpt_config is not None and self.gpt_config.use_weight_decay:
-            params = self.history_net.configure_parameter_decay()
+    def configured_parameters(self):
+        if self.history_net is not None:
+            params = self.history_net.configured_parameters()
             params.append(
                 {
                     "params": [
-                        p for pn, p in self.named_parameters() if "history_net" not in pn
+                        p for pn, p in self.named_parameters() if not pn.startswith("history_net.")
                     ]
                 }
             )
-            # NOTE: Make sure we didn't exclude any parameters.
+            # NOTE: Make sure we didn't exclude or duplicate any parameters.
             assert sum(p.numel() for group in params for p in group["params"]) == sum(p.numel() for p in self.parameters())
             return params
         return self.parameters()

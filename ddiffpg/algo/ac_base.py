@@ -40,13 +40,12 @@ class ActorCriticBase:
                                          model_name_to_path[self.cfg.algo.act_class])
         cri_class = load_class_from_path(self.cfg.algo.cri_class,
                                          model_name_to_path[self.cfg.algo.cri_class])
-        #TODO: decide if we should apply the lr schedule and betas globally or limit to just the transformer params like decay
         act_use_lr_scheduler: bool = False
-        betas = (0.9, 0.999) # default if we're not training a transformer
         gpt_config = None
         if self.cfg.algo.name == "DTDiffPG":
-            act_use_lr_scheduler = True
-            betas = (0.9, 0.95)
+            assert self.cfg.algo.gpt_encoder.use_gpt_init == self.cfg.algo.gpt_decoder.use_gpt_init
+            if self.cfg.algo.gpt_encoder.use_gpt_init:
+                act_use_lr_scheduler = True
             gpt_encoder=GPTConfig(
                 block_size=self.cfg.observation_history_len,
                 n_layer=self.cfg.algo.gpt_encoder.n_layer,
@@ -55,7 +54,7 @@ class ActorCriticBase:
                 dropout=self.cfg.algo.gpt_encoder.dropout,
                 bias=self.cfg.algo.gpt_encoder.bias,
                 weight_decay=self.cfg.algo.gpt_encoder.weight_decay,
-                use_weight_decay=self.cfg.algo.gpt_encoder.use_weight_decay,
+                use_gpt_init=self.cfg.algo.gpt_encoder.use_gpt_init,
             )
             gpt_decoder=GPTConfig(
                 block_size=self.cfg.algo.horizon_len,
@@ -65,14 +64,16 @@ class ActorCriticBase:
                 dropout=self.cfg.algo.gpt_decoder.dropout,
                 bias=self.cfg.algo.gpt_decoder.bias,
                 weight_decay=self.cfg.algo.gpt_decoder.weight_decay,
-                use_weight_decay=self.cfg.algo.gpt_decoder.use_weight_decay,
+                use_gpt_init=self.cfg.algo.gpt_encoder.use_gpt_init,
             )
             self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.algo.embedding_dim, self.cfg.diffusion.diffusion_iter,
-                                   gpt_decoder, gpt_encoder, self.cfg.algo.target_horizon_len, device=self.cfg.device).to(self.cfg.device)
+                                   gpt_decoder, gpt_encoder, self.cfg.algo.target_horizon_len, mlp_encoder=self.cfg.algo.mlp_encoder,
+                                   predict_only_future_actions=self.cfg.algo.predict_only_future_actions,
+                                   adaptive_layer_norm=self.cfg.algo.adaptive_layer_norm, device=self.cfg.device).to(self.cfg.device)
         elif self.cfg.algo.name == "DDiffPG":
             if self.cfg.use_obs_history:
-                act_use_lr_scheduler = True
-                betas = (0.9, 0.95)
+                if self.cfg.algo.gpt.use_gpt_init:
+                    act_use_lr_scheduler = True
                 gpt_config=GPTConfig(
                     block_size=self.cfg.observation_history_len,
                     n_layer=self.cfg.algo.gpt.n_layer,
@@ -81,10 +82,10 @@ class ActorCriticBase:
                     dropout=self.cfg.algo.gpt.dropout,
                     bias=self.cfg.algo.gpt.bias,
                     weight_decay=self.cfg.algo.gpt.weight_decay,
-                    use_weight_decay=self.cfg.algo.gpt.use_weight_decay,
+                    use_gpt_init=self.cfg.algo.gpt.use_gpt_init,
                 )
-            self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.algo.embedding_dim, self.cfg.diffusion.diffusion_iter, gpt_config=gpt_config,
-                                   device=self.cfg.device).to(self.cfg.device)
+            self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.algo.embedding_dim, self.cfg.diffusion.diffusion_iter,
+                                   gpt_config=gpt_config, device=self.cfg.device).to(self.cfg.device)
         elif self.cfg.algo.name == "DIPO":
             self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.diffusion.diffusion_iter, device=self.cfg.device).to(self.cfg.device)
         elif self.cfg.algo.name == "DiffQ":
@@ -99,8 +100,8 @@ class ActorCriticBase:
                                 n_timesteps=self.cfg.diffusion.diffusion_iter, device=self.cfg.device).to(self.cfg.device)
         else:
             if self.cfg.use_obs_history:
-                act_use_lr_scheduler = True
-                betas = (0.9, 0.95)
+                if self.cfg.algo.gpt.use_gpt_init:
+                    act_use_lr_scheduler = True
                 gpt_config=GPTConfig(
                     block_size=self.cfg.observation_history_len,
                     n_layer=self.cfg.algo.gpt.n_layer,
@@ -109,7 +110,7 @@ class ActorCriticBase:
                     dropout=self.cfg.algo.gpt.dropout,
                     bias=self.cfg.algo.gpt.bias,
                     weight_decay=self.cfg.algo.gpt.weight_decay,
-                    use_weight_decay=self.cfg.algo.gpt.use_weight_decay,
+                    use_gpt_init=self.cfg.algo.gpt.use_gpt_init,
                 )
             self.actor = act_class(self.obs_dim, self.action_dim, gpt_config=gpt_config, device=self.cfg.device).to(self.cfg.device)
 
@@ -121,7 +122,7 @@ class ActorCriticBase:
                                     device=self.cfg.device).to(self.cfg.device)
         else:
             self.critic = cri_class(self.obs_dim, self.action_dim, device=self.cfg.device).to(self.cfg.device)
-        self.actor_optimizer = torch.optim.AdamW(self.actor.configure_parameter_decay(), self.cfg.algo.actor_lr, betas, fused=self.cfg.algo.fused_adam_w)
+        self.actor_optimizer = torch.optim.AdamW(self.actor.configured_parameters(), self.cfg.algo.actor_lr, fused=self.cfg.algo.fused_adam_w)
         self.critic_optimizer = torch.optim.AdamW(self.critic.parameters(), self.cfg.algo.critic_lr, fused=self.cfg.algo.fused_adam_w)
         self.return_tracker = Tracker(self.cfg.algo.tracker_len)
         self.step_tracker = Tracker(self.cfg.algo.tracker_len)
@@ -164,7 +165,7 @@ class ActorCriticBase:
         optimizer.zero_grad(set_to_none=True)
         objective.backward()
         if self.cfg.algo.max_grad_norm is not None:
-            grad_norm = clip_grad_norm_(parameters=optimizer.param_groups[0]["params"],
+            grad_norm = clip_grad_norm_(parameters=(p for g in optimizer.param_groups for p in g["params"]),
                                         max_norm=self.cfg.algo.max_grad_norm)
         else:
             grad_norm = None
@@ -185,4 +186,5 @@ class ActorCriticBase:
         if self.act_lr_scheduler is not None:
             self.actor_lr = self.act_lr_scheduler.val(step)
             for param_group in self.actor_optimizer.param_groups:
-                param_group['lr'] = self.actor_lr
+                if 'lr_schedule' in param_group and param_group['lr_schedule']:
+                    param_group['lr'] = self.actor_lr

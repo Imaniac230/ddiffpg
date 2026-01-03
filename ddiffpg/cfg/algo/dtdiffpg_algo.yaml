@@ -11,9 +11,10 @@ memory_size: 2000  # number of trajectories
 nstep: 1
 tau: 0.05
 gamma: 0.99
-warm_up: 500
+warm_up: 63
 mlp_encoder: False
 predict_only_future_actions: False
+adaptive_layer_norm: True # use DiT instead of cross-attention
 act_class: DiffusionTransformerPolicy
 cri_class: DistributionalDoubleQ
 

@@ -15,7 +15,12 @@ class GPTConfig:
     dropout: float = 0.0
     bias: bool = False  # True: bias in Linears and LayerNorms, like GPT-2. False: a bit better and faster
     weight_decay: float = 0.1
-    use_weight_decay: bool = False
+    # Unified flag to denote if all specialized GPT initialization steps should be used.
+    #   - create weight decay and nodecay optim groups
+    #   - apply scaled weight initialization
+    #   - use lr schedule with warmup and cosine decay
+    #   - use gpt-tuned optimizer betas
+    use_gpt_init: bool = True
 
 
 # Manual implementations following:
@@ -23,6 +28,7 @@ class GPTConfig:
 # https://github.com/karpathy/nanoGPT
 
 
+# NOTE: This was probably some older version o pytorch?
 class LayerNorm(nn.Module):
     """LayerNorm but with an optional bias. PyTorch doesn't support simply bias=False"""
 
@@ -145,14 +151,15 @@ class ManualLatentTemporalTransformer(nn.Module):
         )
         self.lm_head = nn.Linear(config.n_embd, output_size, bias=False)
 
-        # init all weights
-        self.apply(self._init_weights)
-        # apply special scaled init to the residual projections, per GPT-2 paper
-        for pn, p in self.named_parameters():
-            if pn.endswith("c_proj.weight"):
-                torch.nn.init.normal_(
-                    p, mean=0.0, std=0.02 / math.sqrt(2 * config.n_layer)
-                )
+        if config.use_gpt_init:
+            # init all weights
+            self.apply(self._init_weights)
+            # apply special scaled init to the residual projections, per GPT-2 paper
+            for pn, p in self.named_parameters():
+                if pn.endswith("c_proj.weight"):
+                    torch.nn.init.normal_(
+                        p, mean=0.0, std=0.02 / math.sqrt(2 * config.n_layer)
+                    )
 
     def _init_weights(self, module):
         if isinstance(module, nn.Linear):
@@ -191,31 +198,59 @@ class ManualLatentTemporalTransformer(nn.Module):
         # forward the final projection to latent output (similar to ViT, ours is not a prediction head, but a latent vector)
         return self.lm_head(x)  # shape (B, out_size)
 
-    # gpt-3 parameter weight decay configuration
-    def configure_parameter_decay(self):
+    # gpt-3 parameter weight decay and betas configuration
+    def configured_parameters(self, betas=(0.9, 0.95)):
         # start with all of the candidate parameters (that require grad)
         param_dict = {pn: p for pn, p in self.named_parameters()}
         # filter out those that do not require grad
         param_dict = {pn: p for pn, p in param_dict.items() if p.requires_grad}
-        # create optim groups. Any parameter that is 2D will be weight decayed, otherwise no.
-        # i.e. all weight tensors in matmuls + embeddings decay, all biases and layernorms don't
-        decay_params = [p for _, p in param_dict.items() if p.dim() >= 2]
-        nodecay_params = [p for _, p in param_dict.items() if p.dim() < 2]
-        optim_groups = [
-            {"params": decay_params, "weight_decay": self.config.weight_decay},
-            {"params": nodecay_params, "weight_decay": 0.0},
-        ]
-        num_decay_params = sum(p.numel() for p in decay_params)
-        num_nodecay_params = sum(p.numel() for p in nodecay_params)
-        print(
-            f"{__class__} -> num decayed parameter tensors: {len(decay_params)} with {num_decay_params:,} parameters".replace(
-                ",", " "
+        if self.config.use_gpt_init:
+            # create optim groups. Any parameter that is 2D will be weight decayed, otherwise no.
+            # i.e. all weight tensors in matmuls + embeddings decay, all biases and layernorms don't
+            decay_params = [p for _, p in param_dict.items() if p.dim() >= 2]
+            nodecay_params = [p for _, p in param_dict.items() if p.dim() < 2]
+            optim_groups = []
+            if decay_params:
+                optim_groups.append(
+                    {
+                        "params": decay_params,
+                        "betas": betas,
+                        "weight_decay": self.config.weight_decay,
+                        "lr_schedule": True,  # NOTE: Custom flag to denote that these params should use the gpt lr schedule.
+                    }
+                )
+            if nodecay_params:
+                optim_groups.append(
+                    {
+                        "params": nodecay_params,
+                        "betas": betas,
+                        "weight_decay": 0.0,
+                        "lr_schedule": True,  # NOTE: Custom flag to denote that these params should use the gpt lr schedule.
+                    }
+                )
+            num_decay_params = sum(p.numel() for p in decay_params)
+            num_nodecay_params = sum(p.numel() for p in nodecay_params)
+            print(
+                f"{__class__} -> num decayed parameter tensors: {len(decay_params)} with {num_decay_params:,} parameters".replace(
+                    ",", " "
+                )
             )
-        )
-        print(
-            f"{__class__} -> num non-decayed parameter tensors: {len(nodecay_params)} with {num_nodecay_params:,} parameters".replace(
-                ",", " "
+            print(
+                f"{__class__} -> num non-decayed parameter tensors: {len(nodecay_params)} with {num_nodecay_params:,} parameters".replace(
+                    ",", " "
+                )
             )
+        else:
+            # NOTE: Here we still override the default weight decay for all parameters.
+            optim_groups = [
+                {
+                    "params": [p for _, p in param_dict.items()],
+                    "weight_decay": self.config.weight_decay,
+                },
+            ]
+        # NOTE: Make sure we didn't exclude or duplicate any parameters.
+        assert sum(p.numel() for group in optim_groups for p in group["params"]) == sum(
+            p.numel() for p in self.parameters()
         )
         return optim_groups
 
@@ -239,7 +274,7 @@ class LatentTemporalTransformer(nn.Module):
                 dim_feedforward=4 * config.n_embd,
                 dropout=config.dropout,
                 bias=config.bias,
-                activation="gelu",
+                activation=nn.GELU(),
                 batch_first=True,
                 norm_first=True,
             ),
@@ -249,14 +284,15 @@ class LatentTemporalTransformer(nn.Module):
         self.ln_f = nn.LayerNorm(config.n_embd, bias=config.bias)
         self.lm_head = nn.Linear(config.n_embd, output_size, bias=False)
 
-        # init all weights
-        self.apply(self._init_weights)
-        # apply special scaled init to the residual projections, per GPT-2 paper
-        for pn, p in self.named_parameters():
-            if pn.endswith("out_proj.weight") or pn.endswith("linear2.weight"):
-                torch.nn.init.normal_(
-                    p, mean=0.0, std=0.02 / math.sqrt(2 * config.n_layer)
-                )
+        if config.use_gpt_init:
+            # init all weights
+            self.apply(self._init_weights)
+            # apply special scaled init to the residual projections, per GPT-2 paper
+            for pn, p in self.named_parameters():
+                if pn.endswith("out_proj.weight") or pn.endswith("linear2.weight"):
+                    torch.nn.init.normal_(
+                        p, mean=0.0, std=0.02 / math.sqrt(2 * config.n_layer)
+                    )
 
     def _init_weights(self, module):
         if isinstance(module, nn.Linear):
@@ -272,24 +308,21 @@ class LatentTemporalTransformer(nn.Module):
         # NOTE: The input projections in nn.MultiheadAttention are registered as separate parameters
         # instead of nn.Linear modules
         elif isinstance(module, nn.MultiheadAttention):
-            if module.in_proj_weight is not None:
-                torch.nn.init.normal_(
-                    module.in_proj_weight, mean=0.0, std=1 / np.sqrt(self.config.n_embd)
-                )
-            if module.q_proj_weight is not None:
-                torch.nn.init.normal_(
-                    module.q_proj_weight, mean=0.0, std=1 / np.sqrt(self.config.n_embd)
-                )
-            if module.k_proj_weight is not None:
-                torch.nn.init.normal_(
-                    module.k_proj_weight, mean=0.0, std=1 / np.sqrt(self.config.n_embd)
-                )
-            if module.v_proj_weight is not None:
-                torch.nn.init.normal_(
-                    module.v_proj_weight, mean=0.0, std=1 / np.sqrt(self.config.n_embd)
-                )
-            if module.in_proj_bias is not None:
-                torch.nn.init.zeros_(module.in_proj_bias)
+            for weight in (
+                module.in_proj_weight,
+                module.q_proj_weight,
+                module.k_proj_weight,
+                module.v_proj_weight,
+            ):
+                if weight is not None:
+                    torch.nn.init.normal_(
+                        weight,
+                        mean=0.0,
+                        std=1 / np.sqrt(self.config.n_embd),
+                    )
+            for bias in (module.in_proj_bias, module.bias_k, module.bias_v):
+                if bias is not None:
+                    torch.nn.init.zeros_(bias)
 
     def forward(self, x):
         # x is shape (B, T, obs)
@@ -315,21 +348,45 @@ class LatentTemporalTransformer(nn.Module):
         # forward the final projection to latent output (similar to ViT, ours is not a prediction head, but a latent vector)
         return self.lm_head(x)  # shape (B, out_size)
 
-    # gpt-3 parameter weight decay configuration
-    def configure_parameter_decay(self):
+    # gpt-3 parameter weight decay and betas configuration
+    def configured_parameters(self, betas=(0.9, 0.95)):
         # start with all of the candidate parameters (that require grad)
         param_dict = {pn: p for pn, p in self.named_parameters()}
         # filter out those that do not require grad
         param_dict = {pn: p for pn, p in param_dict.items() if p.requires_grad}
-        # create optim groups. Any parameter that is 2D will be weight decayed, otherwise no.
-        # i.e. all weight tensors in matmuls + embeddings decay, all biases and layernorms don't
-        decay_params = [p for _, p in param_dict.items() if p.dim() >= 2]
-        nodecay_params = [p for _, p in param_dict.items() if p.dim() < 2]
-        optim_groups = [
-            {"params": decay_params, "weight_decay": self.config.weight_decay},
-            {"params": nodecay_params, "weight_decay": 0.0},
-        ]
-        # NOTE: Make sure we didn't exclude any parameters.
+        if self.config.use_gpt_init:
+            # create optim groups. Any parameter that is 2D will be weight decayed, otherwise no.
+            # i.e. all weight tensors in matmuls + embeddings decay, all biases and layernorms don't
+            decay_params = [p for _, p in param_dict.items() if p.dim() >= 2]
+            nodecay_params = [p for _, p in param_dict.items() if p.dim() < 2]
+            optim_groups = []
+            if decay_params:
+                optim_groups.append(
+                    {
+                        "params": decay_params,
+                        "betas": betas,
+                        "weight_decay": self.config.weight_decay,
+                        "lr_schedule": True,  # NOTE: Custom flag to denote that these params should use the gpt lr schedule.
+                    }
+                )
+            if nodecay_params:
+                optim_groups.append(
+                    {
+                        "params": nodecay_params,
+                        "betas": betas,
+                        "weight_decay": 0.0,
+                        "lr_schedule": True,  # NOTE: Custom flag to denote that these params should use the gpt lr schedule.
+                    }
+                )
+        else:
+            # NOTE: Here we still override the default weight decay for all parameters.
+            optim_groups = [
+                {
+                    "params": [p for _, p in param_dict.items()],
+                    "weight_decay": self.config.weight_decay,
+                },
+            ]
+        # NOTE: Make sure we didn't exclude or duplicate any parameters.
         assert sum(p.numel() for group in optim_groups for p in group["params"]) == sum(
             p.numel() for p in self.parameters()
         )

@@ -24,7 +24,7 @@ from ddiffpg.utils.intrinsic import IntrinsicM
 class AgentDTDiffPG(ActorCriticBase):
     def __post_init__(self):
         super().__post_init__()
-        # TODO: should we avoid deepcopy? (https://github.com/pytorch/tutorials/issues/2177)
+        # TODO(deepcopy): should we avoid deepcopy? (https://github.com/pytorch/tutorials/issues/2177)
         self.critic_target = deepcopy(self.critic)
         self.actor_target = deepcopy(self.actor) if not self.cfg.algo.no_tgt_actor else self.actor
 
@@ -178,7 +178,6 @@ class AgentDTDiffPG(ActorCriticBase):
                         end = start + self.cfg.algo.target_horizon_len
                         # (B, T, action_dim) -> (T, B, action_dim)
                         self.actions.extend(actions[:, start:end].transpose(0, 1))
-
                 action = self.actions.popleft()
 
             next_obs, reward, done, next_obs_hist, info = env.step(action)
@@ -222,7 +221,7 @@ class AgentDTDiffPG(ActorCriticBase):
         mean_action_list = list()
         reward_intrinsic_list = list()
         for i in range(self.cfg.algo.update_times):
-            #TODO: decide if we should keep the full batch size or divide by the horizon already in this step
+            #TODO(horizon-batch): decide if we should keep the full batch size or divide by the horizon already in this step
             data_list = self.diffusion_buffer.sample_batch(self.cfg.algo.batch_size, horizon=True)
 
             # intrinsic reward

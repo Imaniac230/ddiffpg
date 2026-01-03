@@ -4,4 +4,4 @@ n_embd: 128
 dropout: 0.3
 bias: False
 weight_decay: 0.001
-use_weight_decay: True
+use_gpt_init: True
