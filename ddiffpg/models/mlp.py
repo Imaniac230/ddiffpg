@@ -126,12 +126,31 @@ class TanhDiagGaussianMLPPolicy(MLPNet):
 
 
 class TanhMLPPolicy(MLPNet):
-    def __init__(self, state_dim, act_dim, device="cuda"):
-        super().__init__(state_dim, act_dim)
+    def __init__(self, state_dim, act_dim, gpt_config=None, history_latent=256, device="cuda"):
+        super().__init__(state_dim + (history_latent if gpt_config is not None else 0), act_dim)
+        self.history_net = LatentTemporalTransformer(gpt_config, state_dim, history_latent) if gpt_config is not None else None
         self.device = device
 
-    def forward(self, state):
+    def forward(self, state, state_hist=None):
+        if state_hist is not None:
+            state_hist = self.history_net(state_hist)
+            state = torch.cat([state, state_hist], dim=-1)
         return super().forward(state).tanh()
+    
+    def configured_parameters(self):
+        if self.history_net is not None:
+            params = self.history_net.configured_parameters()
+            params.append(
+                {
+                    "params": [
+                        p for pn, p in self.named_parameters() if not pn.startswith("history_net.")
+                    ]
+                }
+            )
+            # NOTE: Make sure we didn't exclude or duplicate any parameters.
+            assert sum(p.numel() for group in params for p in group["params"]) == sum(p.numel() for p in self.parameters())
+            return params
+        return self.parameters()
 
 
 class DoubleQ(nn.Module):

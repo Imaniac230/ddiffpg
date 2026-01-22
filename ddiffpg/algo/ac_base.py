@@ -40,13 +40,15 @@ class ActorCriticBase:
                                          model_name_to_path[self.cfg.algo.act_class])
         cri_class = load_class_from_path(self.cfg.algo.cri_class,
                                          model_name_to_path[self.cfg.algo.cri_class])
+
         act_use_lr_scheduler: bool = False
         gpt_config = None
+        gpt_encoder_config = gpt_decoder_config = None
         if self.cfg.algo.name == "DTDiffPG":
             assert self.cfg.algo.gpt_encoder.use_gpt_init == self.cfg.algo.gpt_decoder.use_gpt_init
             if self.cfg.algo.gpt_encoder.use_gpt_init:
                 act_use_lr_scheduler = True
-            gpt_encoder=GPTConfig(
+            gpt_encoder_config=GPTConfig(
                 block_size=self.cfg.observation_history_len,
                 n_layer=self.cfg.algo.gpt_encoder.n_layer,
                 n_head=self.cfg.algo.gpt_encoder.n_head,
@@ -56,7 +58,7 @@ class ActorCriticBase:
                 weight_decay=self.cfg.algo.gpt_encoder.weight_decay,
                 use_gpt_init=self.cfg.algo.gpt_encoder.use_gpt_init,
             )
-            gpt_decoder=GPTConfig(
+            gpt_decoder_config=GPTConfig(
                 block_size=self.cfg.algo.horizon_len,
                 n_layer=self.cfg.algo.gpt_decoder.n_layer,
                 n_head=self.cfg.algo.gpt_decoder.n_head,
@@ -66,38 +68,6 @@ class ActorCriticBase:
                 weight_decay=self.cfg.algo.gpt_decoder.weight_decay,
                 use_gpt_init=self.cfg.algo.gpt_encoder.use_gpt_init,
             )
-            self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.algo.embedding_dim, self.cfg.diffusion.diffusion_iter,
-                                   gpt_decoder, gpt_encoder, self.cfg.algo.target_horizon_len, mlp_encoder=self.cfg.algo.mlp_encoder,
-                                   predict_only_future_actions=self.cfg.algo.predict_only_future_actions,
-                                   adaptive_layer_norm=self.cfg.algo.adaptive_layer_norm, device=self.cfg.device).to(self.cfg.device)
-        elif self.cfg.algo.name == "DDiffPG":
-            if self.cfg.use_obs_history:
-                if self.cfg.algo.gpt.use_gpt_init:
-                    act_use_lr_scheduler = True
-                gpt_config=GPTConfig(
-                    block_size=self.cfg.observation_history_len,
-                    n_layer=self.cfg.algo.gpt.n_layer,
-                    n_head=self.cfg.algo.gpt.n_head,
-                    n_embd=self.cfg.algo.gpt.n_embd,
-                    dropout=self.cfg.algo.gpt.dropout,
-                    bias=self.cfg.algo.gpt.bias,
-                    weight_decay=self.cfg.algo.gpt.weight_decay,
-                    use_gpt_init=self.cfg.algo.gpt.use_gpt_init,
-                )
-            self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.algo.embedding_dim, self.cfg.diffusion.diffusion_iter,
-                                   gpt_config=gpt_config, device=self.cfg.device).to(self.cfg.device)
-        elif self.cfg.algo.name == "DIPO":
-            self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.diffusion.diffusion_iter, device=self.cfg.device).to(self.cfg.device)
-        elif self.cfg.algo.name == "DiffQ":
-            from ddiffpg.models.baseline_models import MLP
-            self.model = MLP(state_dim=self.obs_dim, action_dim=self.action_dim, device=self.cfg.device).to(self.cfg.device)
-            self.actor = act_class(state_dim=self.obs_dim, action_dim=self.action_dim, model=self.model, max_action=1.0,
-                              beta_schedule="vp", n_timesteps=self.cfg.diffusion.diffusion_iter, device=self.cfg.device).to(self.cfg.device)
-        elif self.cfg.algo.name == "ConsistAC":
-            from ddiffpg.models.baseline_models import MLP
-            self.model = MLP(state_dim=self.obs_dim, action_dim=self.action_dim, device=self.cfg.device).to(self.cfg.device)
-            self.actor = act_class(state_dim=self.obs_dim, action_dim=self.action_dim, model=self.model, max_action=1.0,
-                                n_timesteps=self.cfg.diffusion.diffusion_iter, device=self.cfg.device).to(self.cfg.device)
         else:
             if self.cfg.use_obs_history:
                 if self.cfg.algo.gpt.use_gpt_init:
@@ -112,6 +82,28 @@ class ActorCriticBase:
                     weight_decay=self.cfg.algo.gpt.weight_decay,
                     use_gpt_init=self.cfg.algo.gpt.use_gpt_init,
                 )
+
+        if self.cfg.algo.name == "DTDiffPG":
+            assert gpt_encoder_config is not None and gpt_decoder_config is not None
+            self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.algo.embedding_dim, self.cfg.diffusion.diffusion_iter,
+                                   gpt_decoder_config, gpt_encoder_config, self.cfg.algo.target_horizon_len,
+                                   mlp_encoder=self.cfg.algo.mlp_encoder, predict_only_future_actions=self.cfg.algo.predict_only_future_actions,
+                                   adaptive_layer_norm=self.cfg.algo.adaptive_layer_norm, device=self.cfg.device).to(self.cfg.device)
+        elif self.cfg.algo.name == "DDiffPG":
+            self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.algo.embedding_dim, self.cfg.diffusion.diffusion_iter,
+                                   gpt_config=gpt_config, device=self.cfg.device).to(self.cfg.device)
+        elif self.cfg.algo.name == "DIPO":
+            self.actor = act_class(self.obs_dim, self.action_dim, 0, self.cfg.diffusion.diffusion_iter,
+                                   gpt_config=gpt_config, device=self.cfg.device).to(self.cfg.device)
+        elif self.cfg.algo.name == "DiffQ":
+            self.actor = act_class(state_dim=self.obs_dim, action_dim=self.action_dim, max_action=1.0,
+                              beta_schedule="vp", n_timesteps=self.cfg.diffusion.diffusion_iter,
+                              gpt_config=gpt_config, device=self.cfg.device).to(self.cfg.device)
+        elif self.cfg.algo.name == "ConsistAC":
+            self.actor = act_class(state_dim=self.obs_dim, action_dim=self.action_dim, max_action=1.0,
+                                n_timesteps=self.cfg.diffusion.diffusion_iter, loss_type="pseudo_huber" if self.cfg.algo.improved_ct else "l2",
+                                gpt_config=gpt_config, device=self.cfg.device).to(self.cfg.device)
+        else:
             self.actor = act_class(self.obs_dim, self.action_dim, gpt_config=gpt_config, device=self.cfg.device).to(self.cfg.device)
 
         if self.cfg.algo.cri_class == "DistributionalDoubleQ":

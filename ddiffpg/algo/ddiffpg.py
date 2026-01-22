@@ -198,8 +198,12 @@ class AgentDDiffPG(ActorCriticBase):
         actor_grad_list = list()
         dynamic_loss_list = list()
         dynamic_grad_list = list()
+        reward_intrinsic_list = list()
+        mean_action_list = list()
+        num_modes_list = list()
         for i in range(self.cfg.algo.update_times):
             data_list = self.diffusion_buffer.sample_batch(self.cfg.algo.batch_size)
+            num_modes_list.append(len(data_list))
 
             # intrinsic reward
             obs, next_obs, reward = [], [], []
@@ -213,6 +217,7 @@ class AgentDDiffPG(ActorCriticBase):
             reward = torch.cat(reward) 
             reward_intrinsic = self.intrinsic.compute_reward(obs, next_obs)
             rewards = reward + reward_intrinsic
+            reward_intrinsic_list.append(reward_intrinsic.mean().item())
             
             prev = 0
             return_list, state_list, action_list, state_hist_list = [], [], [], []
@@ -263,6 +268,7 @@ class AgentDDiffPG(ActorCriticBase):
                         action=data_list[i]["batch"][2],
                         critic=critic
                         )
+                mean_action_list.append(mean_action)
                 
                 state_list.append(embedded_state)
                 action_list.append(new_action)
@@ -306,9 +312,10 @@ class AgentDDiffPG(ActorCriticBase):
             "train/actor_grad": np.mean(actor_grad_list),
             "train/critic_grad": np.mean(critic_grad_list),
             "train/dynamic_grad": np.mean(dynamic_grad_list),
-            "train/mean_action": mean_action,
-            "train/mean_intrinsic": reward_intrinsic.mean().item(),
-            "train/p": self.p
+            "train/mean_intrinsic": np.mean(reward_intrinsic_list),
+            "train/mean_action": np.mean(mean_action_list),
+            "train/p": self.p,
+            "train/num_modes": np.mean(num_modes_list)
         }
         if 'antmaze' in self.cfg.env.name:
             log_info["train/state_coverage"] = self.pos_history.get_density()

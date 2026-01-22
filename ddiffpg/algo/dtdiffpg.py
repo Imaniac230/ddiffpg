@@ -218,11 +218,13 @@ class AgentDTDiffPG(ActorCriticBase):
         actor_grad_list = list()
         dynamic_loss_list = list()
         dynamic_grad_list = list()
-        mean_action_list = list()
         reward_intrinsic_list = list()
+        mean_action_list = list()
+        num_modes_list = list()
         for i in range(self.cfg.algo.update_times):
             #TODO(horizon-batch): decide if we should keep the full batch size or divide by the horizon already in this step
             data_list = self.diffusion_buffer.sample_batch(self.cfg.algo.batch_size, horizon=True)
+            num_modes_list.append(len(data_list))
 
             # intrinsic reward
             obs, next_obs, reward = [], [], []
@@ -343,9 +345,10 @@ class AgentDTDiffPG(ActorCriticBase):
             "train/actor_grad": np.mean(actor_grad_list),
             "train/critic_grad": np.mean(critic_grad_list),
             "train/dynamic_grad": np.mean(dynamic_grad_list),
-            "train/mean_action": np.mean(mean_action_list),
             "train/mean_intrinsic": np.mean(reward_intrinsic_list),
-            "train/p": self.p
+            "train/mean_action": np.mean(mean_action_list),
+            "train/p": self.p,
+            "train/num_modes": np.mean(num_modes_list)
         }
         if 'antmaze' in self.cfg.env.name:
             log_info["train/state_coverage"] = self.pos_history.get_density()

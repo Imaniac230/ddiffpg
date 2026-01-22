@@ -10,11 +10,14 @@ nstep: 1
 tau: 0.05
 gamma: 0.99
 warm_up: 32
-act_class: DiffusionPolicy
-cri_class: DistributionalDoubleQ
+act_class: Diffusion
+cri_class: DoubleQ
 
 update_times: 32
 no_tgt_actor: True
+
+ql:
+  eta: 1.0
 
 noise:
   type: 'mixed' # ['fixed', 'mixed']

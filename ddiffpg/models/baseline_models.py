@@ -14,6 +14,8 @@ from ddiffpg.models.baseline_helpers import (cosine_beta_schedule,
                             SinusoidalPosEmb)
 from ddiffpg.models.baseline_helpers import Progress, Silent
 
+from ddiffpg.models.gpt2 import LatentTemporalTransformer
+
 # https://github.com/quantumiracle/Consistency_Model_For_Reinforcement_Learning/blob/master/agents/consistency.py
 # https://github.com/quantumiracle/Consistency_Model_For_Reinforcement_Learning/blob/master/agents/diffusion.py
 class MLP(nn.Module):
@@ -57,15 +59,17 @@ class MLP(nn.Module):
     
 
 class Diffusion(nn.Module):
-    def __init__(self, state_dim, action_dim, model, max_action,
+    def __init__(self, state_dim, action_dim, max_action,
                  beta_schedule='linear', n_timesteps=100,
-                 loss_type='l2', clip_denoised=True, predict_epsilon=True, device="cuda"):
+                 loss_type='l2', clip_denoised=True, predict_epsilon=True, gpt_config=None,
+                                    history_latent=256, device="cuda"):
         super(Diffusion, self).__init__()
 
         self.state_dim = state_dim
         self.action_dim = action_dim
         self.max_action = max_action
-        self.model = model
+        self.history_net = LatentTemporalTransformer(gpt_config, state_dim, history_latent) if gpt_config is not None else None
+        self.model = MLP(state_dim=state_dim + (history_latent if gpt_config is not None else 0), action_dim=action_dim, device=device)
         self.device = device
 
         if beta_schedule == 'linear':
@@ -133,7 +137,10 @@ class Diffusion(nn.Module):
         posterior_log_variance_clipped = extract(self.posterior_log_variance_clipped, t, x_t.shape)
         return posterior_mean, posterior_variance, posterior_log_variance_clipped
 
-    def p_mean_variance(self, x, t, s):
+    def p_mean_variance(self, x, t, s, s_hist=None):
+        if s_hist is not None:
+            s_hist = self.history_net(s_hist)
+            s = torch.cat([s, s_hist], dim=-1)
         x_recon = self.predict_start_from_noise(x, t=t, noise=self.model(x, t, s))
 
         if self.clip_denoised:
@@ -145,16 +152,16 @@ class Diffusion(nn.Module):
         return model_mean, posterior_variance, posterior_log_variance
 
     # @torch.no_grad()
-    def p_sample(self, x, t, s):
+    def p_sample(self, x, t, s, s_hist=None):
         b, *_, device = *x.shape, x.device
-        model_mean, _, model_log_variance = self.p_mean_variance(x=x, t=t, s=s)
+        model_mean, _, model_log_variance = self.p_mean_variance(x=x, t=t, s=s, s_hist=s_hist)
         noise = torch.randn_like(x)
         # no noise when t == 0
         nonzero_mask = (1 - (t == 0).float()).reshape(b, *((1,) * (len(x.shape) - 1)))
         return model_mean + nonzero_mask * (0.5 * model_log_variance).exp() * noise
 
     # @torch.no_grad()
-    def p_sample_loop(self, state, shape, verbose=False, return_diffusion=False):
+    def p_sample_loop(self, state, shape, state_hist=None, verbose=False, return_diffusion=False):
         device = self.betas.device
 
         batch_size = shape[0]
@@ -165,7 +172,7 @@ class Diffusion(nn.Module):
         progress = Progress(self.n_timesteps) if verbose else Silent()
         for i in reversed(range(0, self.n_timesteps)):
             timesteps = torch.full((batch_size,), i, device=device, dtype=torch.long)
-            x = self.p_sample(x, timesteps, state)
+            x = self.p_sample(x, timesteps, state, state_hist)
 
             progress.update({'t': i})
 
@@ -179,10 +186,10 @@ class Diffusion(nn.Module):
             return x
 
     # @torch.no_grad()
-    def sample(self, state, *args, **kwargs):
+    def sample(self, state, state_hist=None, *args, **kwargs):
         batch_size = state.shape[0]
         shape = (batch_size, self.action_dim)
-        action = self.p_sample_loop(state, shape, *args, **kwargs)
+        action = self.p_sample_loop(state, shape, state_hist, *args, **kwargs)
         return action.clamp_(-self.max_action, self.max_action)
 
     # ------------------------------------------ training ------------------------------------------#
@@ -198,11 +205,14 @@ class Diffusion(nn.Module):
 
         return sample
 
-    def p_losses(self, x_start, state, t, weights=torch.tensor(1.0)):
+    def p_losses(self, x_start, state, t, state_hist=None, weights=torch.tensor(1.0)):
         noise = torch.randn_like(x_start)
 
         x_noisy = self.q_sample(x_start=x_start, t=t, noise=noise)
 
+        if state_hist is not None:
+            state_hist = self.history_net(state_hist)
+            state = torch.cat([state, state_hist], dim=-1)
         x_recon = self.model(x_noisy, t, state)
 
         assert noise.shape == x_recon.shape
@@ -214,13 +224,28 @@ class Diffusion(nn.Module):
 
         return loss
 
-    def loss(self, x, state, weights=torch.tensor(1.0)):
+    def loss(self, x, state, state_hist=None, weights=torch.tensor(1.0)):
         batch_size = len(x)
         t = torch.randint(0, self.n_timesteps, (batch_size,), device=x.device).long()
-        return self.p_losses(x, state, t, weights)
+        return self.p_losses(x, state, t, state_hist, weights)
 
-    def forward(self, state, *args, **kwargs):
-        return self.sample(state, *args, **kwargs)
+    def forward(self, state, state_hist=None, *args, **kwargs):
+        return self.sample(state, state_hist, *args, **kwargs)
+    
+    def configured_parameters(self):
+        if self.history_net is not None:
+            params = self.history_net.configured_parameters()
+            params.append(
+                {
+                    "params": [
+                        p for pn, p in self.named_parameters() if not pn.startswith("history_net.")
+                    ]
+                }
+            )
+            # NOTE: Make sure we didn't exclude or duplicate any parameters.
+            assert sum(p.numel() for group in params for p in group["params"]) == sum(p.numel() for p in self.parameters())
+            return params
+        return self.parameters()
 
 
 class Consistency(nn.Module):
@@ -228,17 +253,19 @@ class Consistency(nn.Module):
     no c_in (EDM preconditioning); no scaled t; no adaptive ema schedule
     """
 
-    def __init__(self, state_dim, action_dim, model, max_action, 
+    def __init__(self, state_dim, action_dim, max_action, 
                  n_timesteps=100,
                  loss_type='l2', clip_denoised=True, action_norm=False,
-                 eps: float = 0.002, D: int = 128, device="cuda") -> None:
+                 eps: float = 0.002, D: int = 128, gpt_config=None,
+                                    history_latent=256, device="cuda") -> None:
         super(Consistency, self).__init__()
 
         self.eps = eps
         self.state_dim = state_dim
         self.action_dim = action_dim
         self.max_action = max_action
-        self.model = model
+        self.history_net = LatentTemporalTransformer(gpt_config, state_dim, history_latent) if gpt_config is not None else None
+        self.model = MLP(state_dim=state_dim + (history_latent if gpt_config is not None else 0), action_dim=action_dim, device=device)
         self.clip_denoised = clip_denoised
         self.action_norm = action_norm
         self.device = device
@@ -249,7 +276,7 @@ class Consistency(nn.Module):
 
         self.loss_fn = Losses[loss_type]()
 
-    def predict_consistency(self, state, action, t) -> torch.Tensor:
+    def predict_consistency(self, state, action, t, state_hist=None) -> torch.Tensor:
         if isinstance(t, float):
             t = (
                 torch.tensor([t] * action.shape[0], dtype=torch.float32)
@@ -258,6 +285,9 @@ class Consistency(nn.Module):
             )  # (batch, 1)
 
         action_ori = action  # (batch, action_dim)
+        if state_hist is not None:
+            state_hist = self.history_net(state_hist)
+            state = torch.cat([state, state_hist], dim=-1)
         action = self.model(action, t, state)  # be careful of the order
 
         # sigma_data = 0.5
@@ -269,26 +299,26 @@ class Consistency(nn.Module):
             output = self.max_action * torch.tanh(output)  # normalization
         return output
 
-    def loss(self, state, action, z, t1, t2, ema_model=None, weights=torch.tensor(1.0)):
+    def loss(self, state, action, z, t1, t2, state_hist=None, ema_model=None, weights=torch.tensor(1.0)):
         x2 = action + z * t2  # x2: (batch, action_dim), t2: (batch, 1)
         if self.action_norm:
             x2 = self.max_action * torch.tanh(x2)
-        x2 = self.predict_consistency(state, x2, t2)
+        x2 = self.predict_consistency(state, x2, t2, state_hist)
 
         with torch.no_grad():
             x1 = action + z * t1
             if self.action_norm:
                 x1 = self.max_action * torch.tanh(x1)
             if ema_model is None:
-                x1 = self.predict_consistency(state, x1, t1)
+                x1 = self.predict_consistency(state, x1, t1, state_hist)
             else:
-                x1 = ema_model.predict_consistency(state, x1, t1)
+                x1 = ema_model.predict_consistency(state, x1, t1, state_hist)
 
         loss = self.loss_fn(x2, x1, weights, take_mean=False)  # prediction, target
         return loss
 
     # @torch.no_grad()
-    def sample(self, state):
+    def sample(self, state, state_hist=None):
         """ this function needs to preserve the gradient for policy gradient to go through"""
         ts = list(reversed(self.t_seq))
         action_shape = list(state.shape)
@@ -297,21 +327,36 @@ class Consistency(nn.Module):
         if self.action_norm:
             action = self.max_action * torch.tanh(action)
 
-        action = self.predict_consistency(state, action, ts[0])
+        action = self.predict_consistency(state, action, ts[0], state_hist)
 
         for t in ts[1:]:
             z = torch.randn_like(action)
             action = action + math.sqrt(t**2 - self.eps**2) * z
             if self.action_norm:
                 action = self.max_action * torch.tanh(action)
-            action = self.predict_consistency(state, action, t)
+            action = self.predict_consistency(state, action, t, state_hist)
 
         action.clamp_(-self.max_action, self.max_action)
         return action
 
-    def forward(self, state) -> torch.Tensor:
+    def forward(self, state, state_hist=None) -> torch.Tensor:
         # Sample steps
         pre_action = self.sample(
-            state,
+            state, state_hist,
         )
         return pre_action
+    
+    def configured_parameters(self):
+        if self.history_net is not None:
+            params = self.history_net.configured_parameters()
+            params.append(
+                {
+                    "params": [
+                        p for pn, p in self.named_parameters() if not pn.startswith("history_net.")
+                    ]
+                }
+            )
+            # NOTE: Make sure we didn't exclude or duplicate any parameters.
+            assert sum(p.numel() for group in params for p in group["params"]) == sum(p.numel() for p in self.parameters())
+            return params
+        return self.parameters()

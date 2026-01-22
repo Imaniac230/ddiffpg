@@ -55,12 +55,12 @@ class AgentTD3(ActorCriticBase):
                                     L=self.cfg.intrinsic.L,
                                     device=self.device)
 
-    def get_actions(self, obs, sample=True):
+    def get_actions(self, obs, obs_hist=None, sample=True):
         if self.cfg.algo.obs_norm:
             obs = self.obs_rms.normalize(obs)
             
         with torch.no_grad():
-            actions = self.actor(obs)
+            actions = self.actor(obs, obs_hist)
                 
         if sample:
             if self.cfg.algo.noise.type == 'fixed':
@@ -76,9 +76,9 @@ class AgentTD3(ActorCriticBase):
                 raise NotImplementedError
         return actions
 
-    def get_tgt_policy_actions(self, obs, sample=True):
+    def get_tgt_policy_actions(self, obs, obs_hist=None, sample=True):
         with torch.no_grad():
-            actions = self.actor_target(obs)
+            actions = self.actor_target(obs, obs_hist)
         if sample:
             actions = add_normal_noise(actions,
                                     std=self.cfg.algo.noise.tgt_pol_std,
@@ -94,18 +94,24 @@ class AgentTD3(ActorCriticBase):
         traj_rewards = torch.empty((self.cfg.num_envs, timesteps)).to(self.device)
         traj_next_states = torch.empty((self.cfg.num_envs, timesteps) + (*obs_dim,)).to(self.device)
         traj_dones = torch.empty((self.cfg.num_envs, timesteps)).to(self.device)
+        traj_obs_hist = None
+        traj_next_obs_hist = None
+        if self.obs_hist_dim is not None:
+            traj_obs_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
+            traj_next_obs_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
 
         obs = self.obs
+        obs_hist = self.obs_hist
         for i in range(timesteps):
             if self.cfg.algo.obs_norm:
                 self.obs_rms.update(obs)
             if random:
-                action = torch.rand((self.cfg.num_envs, self.action_dim),
-                                    device=self.cfg.device) * 2.0 - 1.0
+                #NOTE: Using the built-in env action space sampler instead of a customized function here.
+                action = torch.tensor(env.env.action_space.sample(), device=self.cfg.device)
             else:
-                action = self.get_actions(obs, sample=True)
+                action = self.get_actions(obs, obs_hist, sample=True)
 
-            next_obs, reward, done, info = env.step(action)
+            next_obs, reward, done, next_obs_hist, info = env.step(action)
             self.update_tracker(reward, done)
             
             # to draw exploration density
@@ -120,12 +126,18 @@ class AgentTD3(ActorCriticBase):
             traj_dones[:, i] = done
             traj_rewards[:, i] = reward
             traj_next_states[:, i] = next_obs
+            if traj_obs_hist is not None and obs_hist is not None:
+                traj_obs_hist[:, i] = obs_hist
+            if traj_next_obs_hist is not None and next_obs_hist is not None:
+                traj_next_obs_hist[:, i] = next_obs_hist
             obs = next_obs
+            obs_hist = next_obs_hist
         self.obs = obs
+        self.obs_hist = obs_hist
 
         traj_rewards = self.cfg.algo.reward_scale * traj_rewards.reshape(self.cfg.num_envs, timesteps, 1)
         traj_dones = traj_dones.reshape(self.cfg.num_envs, timesteps, 1)
-        data = self.n_step_buffer.add_to_buffer(traj_states, traj_actions, traj_rewards, traj_next_states, traj_dones)
+        data = self.n_step_buffer.add_to_buffer(traj_states, traj_actions, traj_rewards, traj_next_states, traj_dones, traj_obs_hist, traj_next_obs_hist)
 
         return data, timesteps * self.cfg.num_envs
 
@@ -134,17 +146,22 @@ class AgentTD3(ActorCriticBase):
         critic_grad_list = list()
         actor_loss_list = list()
         actor_grad_list = list()
+        dynamic_loss_list = list()
+        dynamic_grad_list = list()
+        reward_intrinsic_list = list()
+        mean_action_list = list()
         for i in range(self.cfg.algo.update_times):
-            obs, action, _, reward, next_obs, done = memory.sample_batch(self.cfg.algo.batch_size)
+            obs, action, _, reward, next_obs, done, obs_hist, next_obs_hist = memory.sample_batch(self.cfg.algo.batch_size)
             # intrinsic reward
             reward_intrinsic = self.intrinsic.compute_reward(obs, next_obs)
             reward = reward + reward_intrinsic
+            reward_intrinsic_list.append(reward_intrinsic.mean().item())
 
             if self.cfg.algo.obs_norm:
                 obs = self.obs_rms.normalize(obs)
                 next_obs = self.obs_rms.normalize(next_obs)
             
-            critic_loss, critic_grad_norm = self.update_critic(obs, action, reward, next_obs, done)
+            critic_loss, critic_grad_norm = self.update_critic(obs, action, reward, next_obs, done, next_obs_hist)
             critic_loss_list.append(critic_loss)
             critic_grad_list.append(critic_grad_norm)
             
@@ -155,10 +172,13 @@ class AgentTD3(ActorCriticBase):
                 dynamic_loss, dynamic_grad_norm = self.intrinsic.update(torch.cat([obs, next_obs]))
             else:
                 raise NotImplementedError
+            dynamic_loss_list.append(dynamic_loss)
+            dynamic_grad_list.append(dynamic_grad_norm)
 
-            actor_loss, actor_grad_norm, mean_action = self.update_actor(obs)
+            actor_loss, actor_grad_norm, mean_action = self.update_actor(obs, obs_hist)
             actor_loss_list.append(actor_loss)
             actor_grad_list.append(actor_grad_norm)
+            mean_action_list.append(mean_action)
 
             soft_update(self.critic_target, self.critic, self.cfg.algo.tau)
             if not self.cfg.algo.no_tgt_actor:
@@ -167,19 +187,22 @@ class AgentTD3(ActorCriticBase):
         log_info = {
             "train/critic_loss": np.mean(critic_loss_list),
             "train/actor_loss": np.mean(actor_loss_list),
+            "train/dynamic_loss": np.mean(dynamic_loss_list),
             "train/return": self.return_tracker.mean(),
             "train/episode_length": self.step_tracker.mean(),
             "train/actor_grad": np.mean(actor_grad_list),
             "train/critic_grad": np.mean(critic_grad_list),
-            "train/mean_action": mean_action,
+            "train/dynamic_grad": np.mean(dynamic_grad_list),
+            "train/mean_intrinsic": np.mean(reward_intrinsic_list),
+            "train/mean_action": np.mean(mean_action_list),
         }
         if 'antmaze' in self.cfg.env.name:
             log_info["train/state_coverage"] = self.pos_history.get_density()
         return log_info
 
-    def update_critic(self, obs, action, reward, next_obs, done):
+    def update_critic(self, obs, action, reward, next_obs, done, next_obs_hist=None):
         with torch.no_grad():
-            next_actions = self.get_tgt_policy_actions(next_obs)
+            next_actions = self.get_tgt_policy_actions(next_obs, next_obs_hist)
                 
         with torch.no_grad():
             target_Q1, target_Q2 = self.critic_target.get_q1_q2(next_obs, next_actions)
@@ -209,9 +232,9 @@ class AgentTD3(ActorCriticBase):
 
         return critic_loss.item(), grad_norm.item()
 
-    def update_actor(self, obs):
+    def update_actor(self, obs, obs_hist=None):
         self.critic.requires_grad_(False)
-        action = self.actor(obs)
+        action = self.actor(obs, obs_hist)
         Q = self.critic.get_q_min(obs, action)
         actor_loss = -Q.mean()
         grad_norm = self.optimizer_update(self.actor_optimizer, actor_loss)

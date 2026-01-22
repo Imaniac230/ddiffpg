@@ -127,6 +127,7 @@ class AgentSAC(ActorCriticBase):
         dynamic_loss_list = list()
         dynamic_grad_list = list()
         reward_intrinsic_list = list()
+        mean_action_list = list()
         for i in range(self.cfg.algo.update_times):
             obs, action, _, reward, next_obs, done, obs_hist, next_obs_hist = memory.sample_batch(self.cfg.algo.batch_size)
             # intrinsic reward
@@ -137,6 +138,7 @@ class AgentSAC(ActorCriticBase):
             if self.cfg.algo.obs_norm:
                 obs = self.obs_rms.normalize(obs)
                 next_obs = self.obs_rms.normalize(next_obs)
+
             critic_loss, critic_grad_norm = self.update_critic(obs, action, reward, next_obs, done, next_obs_hist)
             critic_loss_list.append(critic_loss)
             critic_grad_list.append(critic_grad_norm)
@@ -151,9 +153,10 @@ class AgentSAC(ActorCriticBase):
             dynamic_loss_list.append(dynamic_loss)
             dynamic_grad_list.append(dynamic_grad_norm)
 
-            actor_loss, actor_grad_norm = self.update_actor(obs, obs_hist)
+            actor_loss, actor_grad_norm, mean_action = self.update_actor(obs, obs_hist)
             actor_loss_list.append(actor_loss)
             actor_grad_list.append(actor_grad_norm)
+            mean_action_list.append(mean_action)
 
             soft_update(self.critic_target, self.critic, self.cfg.algo.tau)
             if not self.cfg.algo.no_tgt_actor:
@@ -169,6 +172,7 @@ class AgentSAC(ActorCriticBase):
             "train/critic_grad": np.mean(critic_grad_list),
             "train/dynamic_grad": np.mean(dynamic_grad_list),
             "train/mean_intrinsic": np.mean(reward_intrinsic_list),
+            "train/mean_action": np.mean(mean_action_list),
             'train/alpha': self.get_alpha(scalar=True),
         }
         if 'antmaze' in self.cfg.env.name:
@@ -196,4 +200,4 @@ class AgentSAC(ActorCriticBase):
         if self.cfg.algo.alpha is None:
             alpha_loss = (self.get_alpha(detach=False) * (-log_prob - self.target_entropy).detach()).mean()
             self.optimizer_update(self.alpha_optim, alpha_loss)
-        return actor_loss.item(), grad_norm.item()
+        return actor_loss.item(), grad_norm.item(), torch.abs(actions).mean().item()

@@ -11,10 +11,17 @@ tau: 0.05
 gamma: 0.99
 warm_up: 32
 act_class: Consistency
-cri_class: DistributionalDoubleQ
+cri_class: DoubleQ
 
 update_times: 32
 no_tgt_actor: True
+
+q_norm: False
+scale_consis_loss: True
+improved_ct: False
+
+ql:
+  eta: 1.0
 
 noise:
   type: 'mixed' # ['fixed', 'mixed']
