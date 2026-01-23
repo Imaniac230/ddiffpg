@@ -19,6 +19,8 @@ class Q_scheduler:
                                     v_max=self.cfg.algo.v_max,
                                     num_atoms=self.cfg.algo.num_atoms,
                                     device=self.cfg.device).to(self.cfg.device)
+        else:
+            Q = self.cri_class(self.obs_dim, self.action_dim, device=self.cfg.device).to(self.cfg.device)
         optimizer = torch.optim.AdamW(Q.parameters(), self.cfg.algo.critic_lr, fused=self.cfg.algo.fused_adam_w)
         self.explore_Q = {"Q": Q, "target_Q": deepcopy(Q), "optimizer": optimizer}
 

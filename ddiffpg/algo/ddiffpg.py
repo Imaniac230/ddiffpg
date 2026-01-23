@@ -322,34 +322,43 @@ class AgentDDiffPG(ActorCriticBase):
         return log_info
     
     def update_critic(self, critic, critic_target, critic_optimizer, obs, action, reward, next_obs, embedded_next_obs, done, next_obs_hist=None):
-        next_actions = self.get_tgt_policy_actions(embedded_next_obs, next_obs_hist)
-
-        with torch.no_grad():   
-            target_Q1, target_Q2 = critic_target.get_q1_q2(next_obs, next_actions)
-            target_Q1_projected = projection(next_dist=target_Q1,
-                                                     reward=reward,
-                                                     done=done,
-                                                     gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
-                                                     v_min=critic.v_min,
-                                                     v_max=critic.v_max,
-                                                     num_atoms=self.cfg.algo.num_atoms,
-                                                     support=critic.z_atoms,
-                                                     device=self.device)
-            target_Q2_projected = projection(next_dist=target_Q2,
-                                                     reward=reward,
-                                                     done=done,
-                                                     gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
-                                                     v_min=critic.v_min,
-                                                     v_max=critic.v_max,
-                                                     num_atoms=self.cfg.algo.num_atoms,
-                                                     support=critic.z_atoms,
-                                                     device=self.device)
-            target_Q = torch.min(target_Q1_projected, target_Q2_projected)
+        with torch.no_grad():
+            next_actions = self.get_tgt_policy_actions(embedded_next_obs, next_obs_hist)
 
         current_Q1, current_Q2 = critic.get_q1_q2(obs, action)
-        critic_loss = F.binary_cross_entropy(current_Q1, target_Q) + F.binary_cross_entropy(current_Q2, target_Q)
-        grad_norm = self.optimizer_update(critic_optimizer, critic_loss)
 
+        if self.cfg.algo.cri_class == "DistributionalDoubleQ":
+            with torch.no_grad():
+                target_Q1, target_Q2 = critic_target.get_q1_q2(next_obs, next_actions)
+                target_Q1_projected = projection(next_dist=target_Q1,
+                                                        reward=reward,
+                                                        done=done,
+                                                        gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
+                                                        v_min=critic.v_min,
+                                                        v_max=critic.v_max,
+                                                        num_atoms=self.cfg.algo.num_atoms,
+                                                        support=critic.z_atoms,
+                                                        device=self.device)
+                target_Q2_projected = projection(next_dist=target_Q2,
+                                                        reward=reward,
+                                                        done=done,
+                                                        gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
+                                                        v_min=critic.v_min,
+                                                        v_max=critic.v_max,
+                                                        num_atoms=self.cfg.algo.num_atoms,
+                                                        support=critic.z_atoms,
+                                                        device=self.device)
+                target_Q = torch.min(target_Q1_projected, target_Q2_projected)
+            critic_loss = F.binary_cross_entropy(current_Q1, target_Q) + F.binary_cross_entropy(current_Q2, target_Q)
+        elif self.cfg.algo.cri_class == "DoubleQ":
+            with torch.no_grad():
+                target_Q = critic_target.get_q_min(next_obs, next_actions)
+                target_Q = reward + (1 - done) * (self.cfg.algo.gamma ** self.cfg.algo.nstep) * target_Q
+            critic_loss = F.mse_loss(current_Q1, target_Q) + F.mse_loss(current_Q2, target_Q)
+        else:
+            raise NotImplementedError
+
+        grad_norm = self.optimizer_update(critic_optimizer, critic_loss)
         return critic, critic_loss.item(), grad_norm.item()
 
     def update_actor(self, obs, target_action, obs_hist=None):

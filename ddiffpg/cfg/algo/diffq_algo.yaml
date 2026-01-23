@@ -11,7 +11,7 @@ tau: 0.05
 gamma: 0.99
 warm_up: 32
 act_class: Diffusion
-cri_class: DoubleQ
+cri_class: DoubleQ # [DistributionalDoubleQ, DoubleQ]
 
 update_times: 32
 no_tgt_actor: True
@@ -20,8 +20,8 @@ ql:
   eta: 1.0
 
 noise:
-  type: 'mixed' # ['fixed', 'mixed']
-  decay: null  #  "exp" and "linear"
+  type: "mixed" # ['fixed', 'mixed']
+  decay: null #  "exp" and "linear"
   exp_decay_rate: 0.99
   lin_decay_iters: 10000
   std_max: 0.6
