@@ -6,7 +6,10 @@ def projection(next_dist, reward, done, gamma, v_min=-10, v_max=10, num_atoms=51
     batch_size = reward.shape[0]
 
     target_z = (reward + (1 - done) * gamma * support).clamp(min=v_min, max=v_max)
-    b = (target_z - v_min) / delta_z
+    #NOTE: If target_z == v_max, this should cancel out to (num_atoms-1), but sometimes the result might
+    # end up being slightly larger than (num_atoms-1), enough for clamp() to result in num_atoms, which
+    # would create out of bounds indexes. We're clamping the result here.
+    b = ((target_z - v_min) / delta_z).clamp(min=0, max=num_atoms - 1)
     l = b.floor().long()
     u = b.ceil().long()
 

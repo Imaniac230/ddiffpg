@@ -28,7 +28,7 @@ class GPTConfig:
 # https://github.com/karpathy/nanoGPT
 
 
-# NOTE: This was probably some older version o pytorch?
+# NOTE: This is no longer necessary from torch==2.1.0, which implemented the bias argument.
 class LayerNorm(nn.Module):
     """LayerNorm but with an optional bias. PyTorch doesn't support simply bias=False"""
 
