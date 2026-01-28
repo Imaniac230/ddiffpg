@@ -5,22 +5,40 @@ from gym import spaces
 import torch
 import numpy as np
 
+from ddiffpg.utils.common import ObservationTracker
+
 
 class D4RLEnvWrapper:
-    def __init__(self, env, episode_len, device="cuda:0"):
+    def __init__(
+        self,
+        env,
+        episode_len,
+        observation_history_len,
+        use_observation_history=False,
+        eval_mode=False,
+        device="cuda:0",
+    ):
         self.env = env
         self.observation_space = np.zeros(self.env.observation_space.shape[1])
         self.action_space = np.zeros(self.env.action_space.shape[1])
         self.max_episode_length = episode_len
+        self.use_history = use_observation_history
+        self.observation_tracker = ObservationTracker(
+            self.env.observation_space,
+            history_length=observation_history_len,
+            eval_mode=eval_mode,
+        )
         self.device = torch.device(device)
 
     def reset(self):
         ob = self.env.reset()
-        return self.cast(ob), None
+        ob_hist = self.observation_tracker.reset(ob)
+        return self.cast(ob), self.cast(ob_hist) if self.use_history else None
 
     def step(self, actions):
         actions = actions.cpu().numpy()
         next_obs, rewards, dones, infos = self.env.step(actions)
+        next_obs_history = self.observation_tracker.update(next_obs)
         timeout = torch.zeros(dones.shape).bool().to(self.device)
         success = torch.zeros(dones.shape).to(self.device)
         for i in range(len(infos)):
@@ -37,7 +55,7 @@ class D4RLEnvWrapper:
             self.cast(next_obs),
             self.cast(rewards),
             self.cast(dones).long(),
-            None,
+            self.cast(next_obs_history) if self.use_history else None,
             info_ret,
         )
 

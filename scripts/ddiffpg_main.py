@@ -13,6 +13,7 @@ from loguru import logger
 from omegaconf import DictConfig
 from PIL import Image
 from pathlib import Path
+from collections import deque
 
 import ddiffpg
 from ddiffpg.algo import alg_name_to_path
@@ -52,14 +53,14 @@ def main(cfg: DictConfig):
         env_kwargs = env.env.env.spec.kwargs
         cfg.env.env_kwargs = env_kwargs
         env = gym.vector.make(cfg.env.name, reward_type=cfg.env.reward_type, num_envs=cfg.num_envs, random_init=cfg.env.random_init)
-        env = D4RLEnvWrapper(env, episode_len, cfg.device)
+        env = D4RLEnvWrapper(env, episode_len, cfg.observation_history_len, cfg.use_obs_history, False, cfg.device)
         eval_env = gym.vector.make(cfg.env.name, reward_type=cfg.env.reward_type, num_envs=cfg.eval_num_envs, random_init=cfg.env.random_init)
-        eval_env = D4RLEnvWrapper(eval_env, episode_len, cfg.device)
+        eval_env = D4RLEnvWrapper(eval_env, episode_len, cfg.observation_history_len, cfg.use_obs_history, True, cfg.device)
     else:
         env = gymnasium.vector.make(cfg.env.name, control_type='joints', num_envs=cfg.num_envs)
-        env = PybulletEnvWrapper(env, cfg.device)
+        env = PybulletEnvWrapper(env, cfg.observation_history_len, cfg.use_obs_history, False, cfg.device)
         eval_env = gymnasium.vector.make(cfg.env.name, control_type='joints', num_envs=cfg.eval_num_envs)
-        eval_env = PybulletEnvWrapper(eval_env, cfg.device)
+        eval_env = PybulletEnvWrapper(eval_env, cfg.observation_history_len, cfg.use_obs_history, True, cfg.device)
 
     algo_name = cfg.algo.name
     if 'Agent' not in algo_name:
@@ -76,10 +77,15 @@ def main(cfg: DictConfig):
     global_steps = 0
     agent.reset_agent()
     ret_max = float('-inf')
+    is_transformer_policy = cfg.algo.name == "DTDiffPG"
 
     _, steps = agent.explore_env(env, cfg.algo.warm_up, random=True)
     agent.diffusion_buffer.update_cluster()
     agent.explore_embedding = agent.diffusion_buffer.embeddings[0]
+
+    if is_transformer_policy:
+        # sequence of batched actions of shape (B, action_dim)
+        actions = deque([], maxlen=cfg.algo.target_horizon_len)
 
     for iter_t in count():
         # evaluation
@@ -97,13 +103,28 @@ def main(cfg: DictConfig):
             current_lengths = torch.zeros(num_envs, dtype=torch.float32, device=cfg.device)
             traj_states = []
             obs, obs_hist = eval_env.reset()
+            if is_transformer_policy:
+                actions.clear()
             for _ in range(max_step):  # run an episode
                 if cfg.algo.obs_norm:
-                    action = actor(normalizer.normalize(obs))
+                    action = actor(normalizer.normalize(obs), obs_hist)
                 else:
                     # add random embedding [zeros]
                     obs = add_embedding(obs, torch.zeros(cfg.algo.embedding_dim, device=obs.device))
-                    action = actor(obs).detach()
+                    action = actor(obs, obs_hist).detach()
+                if is_transformer_policy:
+                    if len(actions) == 0:
+                        # TODO(multi-env-horizon): this will have to be changed to keep track of actions for each env independently,
+                        # to account for independent env resets, otherwise we could be incorrectly executing horizon actions after reset
+                        if cfg.algo.predict_only_future_actions:
+                            # (B, T, action_dim) -> (T, B, action_dim)
+                            actions.extend(action.transpose(0, 1))
+                        else:
+                            start = cfg.observation_history_len - 1
+                            end = start + cfg.algo.target_horizon_len
+                            # (B, T, action_dim) -> (T, B, action_dim)
+                            actions.extend(action[:, start:end].transpose(0, 1))
+                    action = actions.popleft()
                 next_obs, reward, done, next_obs_hist, info = eval_env.step(action)
                 current_returns += reward
                 current_lengths += 1
@@ -182,7 +203,12 @@ def main(cfg: DictConfig):
             eval_info = {k: f"{v:.4f}" if isinstance(v, float) else v for k, v in eval_info.items()}
             logger.info(f'{eval_info}')
         
-        _, steps = agent.explore_env(env, cfg.algo.horizon_len, random=False, total_steps=global_steps)
+        _, steps = agent.explore_env(
+            env,
+            1 if is_transformer_policy else cfg.algo.horizon_len,
+            random=False,
+            total_steps=global_steps,
+        )
         global_steps += steps
         agent.update_actor_lr(global_steps)
         log_info = agent.update_net()
