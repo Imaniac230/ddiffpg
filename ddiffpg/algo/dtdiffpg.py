@@ -151,12 +151,21 @@ class AgentDTDiffPG(ActorCriticBase):
         if self.obs_hist_dim is not None:
             traj_states_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
             traj_next_states_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
+
+        # initialize all steps in an environment according to its index and number of possible horizons to avoid merging consecutive horizons with the same ids
+        env_offset = torch.arange(self.cfg.num_envs, device=self.device).view(-1, 1) * (timesteps // self.cfg.algo.horizon_len) if self.cfg.algo.horizon_len > 0 else 0
+        traj_horizon_ids = torch.zeros_like(traj_dones).long() + env_offset
         
         obs = self.obs
         obs_hist = self.obs_hist
         self.p = self.get_exp_p(total_steps)
         for i in range(timesteps):
+            #TODO(multi-env-horizon): this will have to be changed to also account for individual env resets for each env,
+            # otherwise we could be incorrectly maintaining a single horizon over different episodes
             horizon_start: bool = (i % self.cfg.algo.horizon_len) == 0
+            if horizon_start:
+                traj_horizon_ids[:, i:] = 1 + traj_horizon_ids[:, i].view(-1, 1)
+
             if self.cfg.algo.obs_norm:
                 self.obs_rms.update(obs)
             if random:
@@ -164,6 +173,8 @@ class AgentDTDiffPG(ActorCriticBase):
                 action = torch.tensor(env.env.action_space.sample(), device=self.cfg.device)
             else:
                 if len(self.actions) == 0:
+                    #TODO(multi-env-horizon): this will have to be changed to keep track of actions for each env independently,
+                    # to account for independent env resets, otherwise we could be incorrectly executing horizon actions after reset
                     embedded_obs = add_embedding(obs, self.explore_embedding, p=self.p, modes=self.mode_embedding if self.cfg.algo.exp.mode_embedding else [])
                     actions = self.get_actions(embedded_obs, obs_hist, sample=True)
                     if self.cfg.algo.predict_only_future_actions:
@@ -222,7 +233,6 @@ class AgentDTDiffPG(ActorCriticBase):
         mean_action_list = list()
         num_modes_list = list()
         for i in range(self.cfg.algo.update_times):
-            #TODO(horizon-batch): decide if we should keep the full batch size or divide by the horizon already in this step
             data_list = self.diffusion_buffer.sample_batch(self.cfg.algo.batch_size, horizon=True)
             num_modes_list.append(len(data_list))
 

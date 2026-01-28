@@ -44,7 +44,7 @@ class ActorCriticBase:
         act_use_lr_scheduler: bool = False
         gpt_config = None
         gpt_encoder_config = gpt_decoder_config = None
-        if self.cfg.algo.name == "DTDiffPG":
+        if self.cfg.algo.name in ["DTDiffPG", "TDIPO"]:
             assert self.cfg.algo.gpt_encoder.use_gpt_init == self.cfg.algo.gpt_decoder.use_gpt_init
             if self.cfg.algo.gpt_encoder.use_gpt_init:
                 act_use_lr_scheduler = True
@@ -86,6 +86,12 @@ class ActorCriticBase:
         if self.cfg.algo.name == "DTDiffPG":
             assert gpt_encoder_config is not None and gpt_decoder_config is not None
             self.actor = act_class(self.obs_dim, self.action_dim, self.cfg.algo.embedding_dim, self.cfg.diffusion.diffusion_iter,
+                                   gpt_decoder_config, gpt_encoder_config, self.cfg.algo.target_horizon_len,
+                                   mlp_encoder=self.cfg.algo.mlp_encoder, predict_only_future_actions=self.cfg.algo.predict_only_future_actions,
+                                   adaptive_layer_norm=self.cfg.algo.adaptive_layer_norm, device=self.cfg.device).to(self.cfg.device)
+        elif self.cfg.algo.name == "TDIPO":
+            assert gpt_encoder_config is not None and gpt_decoder_config is not None
+            self.actor = act_class(self.obs_dim, self.action_dim, 0, self.cfg.diffusion.diffusion_iter,
                                    gpt_decoder_config, gpt_encoder_config, self.cfg.algo.target_horizon_len,
                                    mlp_encoder=self.cfg.algo.mlp_encoder, predict_only_future_actions=self.cfg.algo.predict_only_future_actions,
                                    adaptive_layer_norm=self.cfg.algo.adaptive_layer_norm, device=self.cfg.device).to(self.cfg.device)

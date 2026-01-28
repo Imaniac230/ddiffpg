@@ -1,0 +1,37 @@
+defaults:
+  - actor_critic.yaml
+  - _self_
+  - gpt_encoder: gpt.yaml
+  - gpt_decoder: gpt.yaml
+
+name: "TDIPO"
+horizon_len: 8
+target_horizon_len: 2
+memory_size: 1e6
+nstep: 1
+tau: 0.05
+gamma: 0.99
+warm_up: 4
+mlp_encoder: False
+predict_only_future_actions: False
+adaptive_layer_norm: True # use DiT instead of cross-attention
+act_class: DiffusionTransformerPolicy
+cri_class: DistributionalDoubleQ # [DistributionalDoubleQ, DoubleQ]
+
+update_times: 32
+no_tgt_actor: True
+
+noise:
+  type: "mixed" # ['fixed', 'mixed']
+  decay: null #  "exp" and "linear"
+  exp_decay_rate: 0.99
+  lin_decay_iters: 10000
+  std_max: 0.6
+  std_min: 0.05
+  tgt_pol_std: 0.8
+  tgt_pol_noise_bound: 0.2
+
+distl: False
+v_min: 0
+v_max: 5
+num_atoms: 51

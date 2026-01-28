@@ -81,6 +81,7 @@ def main(cfg: DictConfig):
                               obs_dim=agent.obs_dim,
                               action_dim=agent.action_dim,
                               obs_hist_dim=agent.obs_hist_dim,
+                              horizon_len=cfg.algo.horizon_len,
                               device=cfg.device)
         trajectory, steps = agent.explore_env(env, cfg.algo.warm_up, random=True)
         if trajectory is not None:

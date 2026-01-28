@@ -129,7 +129,7 @@ class AgentSAC(ActorCriticBase):
         reward_intrinsic_list = list()
         mean_action_list = list()
         for i in range(self.cfg.algo.update_times):
-            obs, action, _, reward, next_obs, done, obs_hist, next_obs_hist = memory.sample_batch(self.cfg.algo.batch_size)
+            obs, action, _, reward, next_obs, done, obs_hist, next_obs_hist, _ = memory.sample_batch(self.cfg.algo.batch_size)
             # intrinsic reward
             reward_intrinsic = self.intrinsic.compute_reward(obs, next_obs)
             reward = reward + reward_intrinsic

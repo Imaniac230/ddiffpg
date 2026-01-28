@@ -320,6 +320,11 @@ class DiffusionGoalBuffer:
             batch_sizes[0] = batch_sizes[0] + batch_size % len(groups)
         else:
             batch_sizes = [batch_size // len(groups) for i in range(len(groups))]
+        if horizon:
+            #NOTE: We must make sure that each group batch is large enough to hold at least one horizon worth of data
+            # and two horizons for the exploratory group (assuming a 50/50 split in the limit).
+            assert (batch_sizes[0] // (2 * self.horizon_len)) != 0
+            assert np.all((np.array(batch_sizes) // self.horizon_len) != 0)
         assert sum(batch_sizes) == batch_size
         assert len(self.Qs) == len(groups)
         assert len(self.Qs) == len(self.embeddings)
@@ -342,6 +347,8 @@ class DiffusionGoalBuffer:
         buffer_size = self.replay_buffer.get_buffer_size(cluster_idx)
         if if_add_temp:
             b_temp = int((temp_size / (temp_size + buffer_size)) * batch_size)
+            if horizon:
+                b_temp = max(b_temp, self.horizon_len)
         else:
             b_temp = 0
         b_sample = batch_size - b_temp
@@ -355,6 +362,8 @@ class DiffusionGoalBuffer:
         next_states_hist = []
         horizon_ids = []
         if b_sample != 0:
+            if horizon:
+                assert (b_sample // self.horizon_len) != 0
             data, sample_indices = self.replay_buffer.sample_batch(b_sample, cluster_idx, target_idx, horizon=horizon)
             states.append(data[0])
             actions.append(data[1])
@@ -373,6 +382,7 @@ class DiffusionGoalBuffer:
         if b_temp != 0:
             horizon_id = None
             if horizon:
+                assert (b_temp // self.horizon_len) != 0
                 indices, horizon_id = get_horizon_batch_indices(self.temp_horizon_id, b_temp, self.horizon_len)
             else:
                 indices = torch.randint(self.temp_state.shape[0], size=(b_temp,), device=self.device)

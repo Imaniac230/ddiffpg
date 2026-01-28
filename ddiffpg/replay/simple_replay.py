@@ -55,7 +55,7 @@ def create_buffer(capacity, obs_dim, action_dim, obs_hist_dim=None, device='cuda
 
 
 class ReplayBuffer:
-    def __init__(self, capacity: int, obs_dim: int, action_dim: int, obs_hist_dim=None, device='cpu'):
+    def __init__(self, capacity: int, obs_dim: int, action_dim: int, obs_hist_dim=None, horizon_len=1, device='cpu'):
         self.obs_dim = obs_dim
         if isinstance(obs_dim, int):
             self.obs_dim = (self.obs_dim,)
@@ -67,15 +67,17 @@ class ReplayBuffer:
         self.cur_capacity = 0  # current capacity
         self.capacity = int(capacity)
         self.total_samples = 0
+        self.horizon_len = horizon_len
         self.sample_idx = None
 
         ret = create_buffer(capacity=self.capacity, obs_dim=obs_dim, action_dim=action_dim, obs_hist_dim=obs_hist_dim, device=device)
         self.buf_obs, self.buf_action, self.buf_next_obs, self.buf_reward, self.buf_done, self.buf_obs_hist, self.buf_next_obs_hist = ret
         self.buf_target_action = torch.empty_like(self.buf_action)
+        self.buf_horizon_id = torch.zeros_like(self.buf_done).long()
 
     @torch.no_grad()
     def add_to_buffer(self, trajectory):
-        obs, actions, rewards, next_obs, dones, obs_hist, next_obs_hist = trajectory
+        obs, actions, rewards, next_obs, dones, obs_hist, next_obs_hist, horizon_ids = trajectory
         obs = obs.reshape(-1, *self.obs_dim)
         actions = actions.reshape(-1, self.action_dim)
         rewards = rewards.reshape(-1, 1)
@@ -85,11 +87,20 @@ class ReplayBuffer:
             obs_hist = obs_hist.reshape(-1, *self.obs_hist_dim)
         if next_obs_hist is not None:
             next_obs_hist = next_obs_hist.reshape(-1, *self.obs_hist_dim)
+        if horizon_ids is not None:
+            horizon_ids = horizon_ids.reshape(-1, 1).long()
         p = self.next_p + rewards.shape[0]
         self.total_samples += rewards.shape[0]
 
         if p > self.capacity:
             self.if_full = True
+            p = p - self.capacity
+
+            if horizon_ids is not None:
+                while (self.buf_horizon_id[self.next_p - 1] == horizon_ids[0]) or (
+                    self.buf_horizon_id[p] == horizon_ids[-1]
+                ):
+                    horizon_ids += 1
 
             self.buf_obs[self.next_p:self.capacity] = obs[:self.capacity - self.next_p]
             self.buf_action[self.next_p:self.capacity] = actions[:self.capacity - self.next_p]
@@ -101,8 +112,9 @@ class ReplayBuffer:
                 self.buf_obs_hist[self.next_p:self.capacity] = obs_hist[:self.capacity - self.next_p]
             if self.buf_next_obs_hist is not None and next_obs_hist is not None:
                 self.buf_next_obs_hist[self.next_p:self.capacity] = next_obs_hist[:self.capacity - self.next_p]
+            if horizon_ids is not None:
+                self.buf_horizon_id[self.next_p:self.capacity] = horizon_ids[:self.capacity - self.next_p]
 
-            p = p - self.capacity
             self.buf_obs[0:p] = obs[-p:]
             self.buf_action[0:p] = actions[-p:]
             self.buf_target_action[0:p] = actions[-p:]
@@ -113,6 +125,8 @@ class ReplayBuffer:
                 self.buf_obs_hist[0:p] = obs_hist[-p:]
             if self.buf_next_obs_hist is not None and next_obs_hist is not None:
                 self.buf_next_obs_hist[0:p] = next_obs_hist[-p:]
+            if horizon_ids is not None:
+                self.buf_horizon_id[0:p] = horizon_ids[-p:]
         else:
             self.buf_obs[self.next_p:p] = obs
             self.buf_action[self.next_p:p] = actions
@@ -124,13 +138,21 @@ class ReplayBuffer:
                 self.buf_obs_hist[self.next_p:p] = obs_hist
             if self.buf_next_obs_hist is not None and next_obs_hist is not None:
                 self.buf_next_obs_hist[self.next_p:p] = next_obs_hist
+            if horizon_ids is not None:
+                if self.buf_horizon_id[self.next_p - 1] == horizon_ids[0]:
+                    horizon_ids += 1
+                self.buf_horizon_id[self.next_p:p] = horizon_ids
 
         self.next_p = p  # update pointer
         self.cur_capacity = self.capacity if self.if_full else self.next_p
 
     @torch.no_grad()
-    def sample_batch(self, batch_size):
-        indices = torch.randint(self.cur_capacity, size=(batch_size,), device=self.device)
+    def sample_batch(self, batch_size, horizon=False):
+        horizon_id = None
+        if horizon:
+            indices, horizon_id = get_horizon_batch_indices(self.buf_horizon_id[:self.cur_capacity], batch_size, self.horizon_len)        
+        else:
+            indices = torch.randint(self.cur_capacity, size=(batch_size,), device=self.device)
         self.sample_idx = indices
 
         return (
@@ -142,6 +164,7 @@ class ReplayBuffer:
             self.buf_done[indices].to(self.device).float(),
             self.buf_obs_hist if self.buf_obs_hist is None else self.buf_obs_hist[indices].to(self.device),
             self.buf_next_obs_hist if self.buf_next_obs_hist is None else self.buf_next_obs_hist[indices].to(self.device),
+            horizon_id,
         )
 
     @torch.no_grad()
@@ -227,8 +250,9 @@ class DiffusionReplayBuffer:
 
         horizon_id = None
         if horizon:
-            #FIXME: we cannot always guarantee that some consecutive horizon ids won't match when taking arbitrary indexes from the buffer
-            indices, horizon_id = get_horizon_batch_indices(self.buf_horizon_id[available_idx], batch_size, self.horizon_len)
+            select_idx = torch.zeros(self.buf_horizon_id.shape[0], dtype=bool)
+            select_idx[available_idx] = True
+            indices, horizon_id = get_horizon_batch_indices(self.buf_horizon_id_at(select_idx), batch_size, self.horizon_len)
         else:
             indices = torch.randint(available_idx.shape[0], size=(batch_size,), device=self.device)
         indices = available_idx[indices]
@@ -262,7 +286,7 @@ class DiffusionReplayBuffer:
             self.buf_obs_hist = self.buf_obs_hist[keep_idx]
         if self.buf_next_obs_hist is not None:
             self.buf_next_obs_hist = self.buf_next_obs_hist[keep_idx]
-        self.buf_horizon_id = self.buf_horizon_id[keep_idx]
+        self.buf_horizon_id = self.buf_horizon_id_at(keep_idx)
         after = len(set(torch.unique(self.buf_id).tolist()))
 
         assert prev == after + len(target_idx)
@@ -287,3 +311,26 @@ class DiffusionReplayBuffer:
     @torch.no_grad()
     def update_target_action(self, new_action, indices, i):
         self.buf_target_action[i, indices] = new_action
+    
+    @torch.no_grad()
+    def buf_horizon_id_at(self, indices):
+        if self.buf_horizon_id is None:
+            return torch.tensor([])
+        assert indices.shape[0] == self.buf_horizon_id.shape[0]
+
+        selected, counts = torch.unique_consecutive(indices, return_counts=True)
+        selected_counts = counts[selected]
+        selected_indices = torch.where(indices)[0]
+        assert len(selected_indices) == selected_counts.sum()
+
+        out_horizon_id = torch.tensor([], dtype=self.buf_horizon_id.dtype, device=self.buf_horizon_id.device)
+        offset = 0
+        for i in range(len(selected_counts)):
+            idx_group = selected_indices[offset:offset + selected_counts[i]]
+            offset += selected_counts[i]
+
+            new_group = self.buf_horizon_id[idx_group]
+            if (len(out_horizon_id) > 0) and (out_horizon_id[-1] == new_group[0]):
+                new_group += 1
+            out_horizon_id = torch.cat([out_horizon_id, new_group])
+        return out_horizon_id

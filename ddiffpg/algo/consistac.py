@@ -270,7 +270,7 @@ class AgentConsistAC(ActorCriticBase):
         mean_action_list = list()
         self.loss_ema = None
         for i in range(self.cfg.algo.update_times):
-            obs, action, target_action, reward, next_obs, done, obs_hist, next_obs_hist = memory.sample_batch(self.cfg.algo.batch_size)
+            obs, action, target_action, reward, next_obs, done, obs_hist, next_obs_hist, _ = memory.sample_batch(self.cfg.algo.batch_size)
             # intrinsic reward
             reward_intrinsic = self.intrinsic.compute_reward(obs, next_obs)
             reward = reward + reward_intrinsic

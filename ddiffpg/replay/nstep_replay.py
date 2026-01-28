@@ -1,7 +1,7 @@
 import torch
 from ddiffpg.replay.simple_replay import create_buffer
 
-#NOTE: Observation history added only to pass the data through with nstep=1.
+#NOTE: Observation history and horizon ids added only to pass the data through with nstep=1.
 
 
 class NStepReplay:
@@ -25,7 +25,7 @@ class NStepReplay:
         self.gamma_array = torch.tensor([self.gamma ** i for i in range(self.nstep)]).to(device).view(-1, 1)
 
     @torch.no_grad()
-    def add_to_buffer(self, obs, actions, rewards, next_obs, dones, obs_hist=None, next_obs_hist=None):
+    def add_to_buffer(self, obs, actions, rewards, next_obs, dones, obs_hist=None, next_obs_hist=None, horizon_ids=None):
         if self.nstep > 1:
             obs_list, action_list, reward_list, next_obs_list, done_list = list(), list(), list(), list(), list()
             for i in range(obs.shape[1]):
@@ -50,7 +50,7 @@ class NStepReplay:
 
             return torch.cat(obs_list), torch.cat(action_list), torch.cat(reward_list), torch.cat(next_obs_list), torch.cat(done_list)
         else:
-            return obs, actions, rewards, next_obs, dones, obs_hist, next_obs_hist
+            return obs, actions, rewards, next_obs, dones, obs_hist, next_obs_hist, horizon_ids
 
     def fifo_shift(self, queue, new_tensor):
         queue = torch.cat((queue[:, 1:], new_tensor.unsqueeze(1)), dim=1)
