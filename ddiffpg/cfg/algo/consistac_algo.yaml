@@ -13,7 +13,7 @@ warm_up: 32
 act_class: Consistency
 cri_class: DoubleQ # [DistributionalDoubleQ, DoubleQ]
 
-update_times: 32
+update_times: 8
 no_tgt_actor: True
 
 q_norm: False

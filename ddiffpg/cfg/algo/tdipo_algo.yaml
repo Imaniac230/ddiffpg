@@ -11,14 +11,14 @@ memory_size: 1e6
 nstep: 1
 tau: 0.05
 gamma: 0.99
-warm_up: 4
+warm_up: 4 # warm_up * horizon_len ~= 32
 mlp_encoder: False
 predict_only_future_actions: False
 adaptive_layer_norm: True # use DiT instead of cross-attention
 act_class: DiffusionTransformerPolicy
 cri_class: DistributionalDoubleQ # [DistributionalDoubleQ, DoubleQ]
 
-update_times: 32
+update_times: 8
 no_tgt_actor: True
 
 noise:
