@@ -307,7 +307,10 @@ class AgentDTDiffPG(ActorCriticBase):
                 state_list.append(embedded_state)
                 action_list.append(new_action)
                 state_hist_list.append(data_list[i]["batch"][6])
-                horizon_id_list.append(data_list[i]["batch"][8])
+                horizon_id = data_list[i]["batch"][8]
+                if horizon_id_list and (horizon_id_list[-1][-1] == horizon_id[0]):
+                    horizon_id += 1
+                horizon_id_list.append(horizon_id)
                 Q = {"Q": critic, "target_Q": critic_target, "optimizer": data_list[i]["Q"]["optimizer"]}
                 return_list.append({
                     "Q": Q,

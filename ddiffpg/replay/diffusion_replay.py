@@ -397,7 +397,7 @@ class DiffusionGoalBuffer:
             if isinstance(self.temp_next_state_hist, torch.Tensor):
                 next_states_hist.append(self.temp_next_state_hist[indices])
             if horizon_id is not None:
-                if horizon_ids[-1][-1] == horizon_id[0]:
+                if horizon_ids and (horizon_ids[-1][-1] == horizon_id[0]):
                     horizon_id += 1
                 horizon_ids.append(horizon_id)
         
