@@ -36,9 +36,17 @@ class PybulletEnvWrapper:
     def step(self, actions):
         actions = actions.cpu().numpy()
         next_obs, rewards, terminated, truncated, infos = self.env.step(actions)
-        next_obs_history = self.observation_tracker.update(next_obs["observation"])
-        next_obs = self.cast(next_obs["observation"])
         dones = np.logical_or(terminated, truncated)
+        # NOTE: Vector env will automatically call reset() on terminated or truncated to each single underlying env.
+        # But we must make sure to reset the observation history accordingly as well.
+        done_indices = dones.nonzero()[0]
+        if len(done_indices) == 0:
+            next_obs_history = self.observation_tracker.update(next_obs["observation"])
+        else:
+            next_obs_history = self.observation_tracker.reset(
+                next_obs["observation"], done_indices
+            )
+        next_obs = self.cast(next_obs["observation"])
         timeout = torch.tensor(truncated).bool().to(self.device)
         success = torch.tensor(terminated).to(self.device)
         info_ret = {"time_outs": timeout, "success": success}

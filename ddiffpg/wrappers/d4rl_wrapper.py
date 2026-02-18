@@ -38,7 +38,13 @@ class D4RLEnvWrapper:
     def step(self, actions):
         actions = actions.cpu().numpy()
         next_obs, rewards, dones, infos = self.env.step(actions)
-        next_obs_history = self.observation_tracker.update(next_obs)
+        # NOTE: Vector env will automatically call reset() on terminated or truncated to each single underlying env.
+        # But we must make sure to reset the observation history accordingly as well.
+        done_indices = dones.nonzero()[0]
+        if len(done_indices) == 0:
+            next_obs_history = self.observation_tracker.update(next_obs)
+        else:
+            next_obs_history = self.observation_tracker.reset(next_obs, done_indices)
         timeout = torch.zeros(dones.shape).bool().to(self.device)
         success = torch.zeros(dones.shape).to(self.device)
         for i in range(len(infos)):

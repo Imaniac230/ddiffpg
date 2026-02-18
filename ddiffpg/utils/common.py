@@ -5,7 +5,7 @@ from collections import deque
 from collections.abc import Sequence
 from pathlib import Path
 from copy import deepcopy
-from typing import Tuple
+from typing import Tuple, List
 import gym
 import numpy as np
 import torch
@@ -335,30 +335,55 @@ class ObservationTracker:
             ],
         )
 
-    def reset(self, obs) -> np.ndarray:
-        for o in self._observation_history:
-            o.clear()
+    def reset(self, obs, indices: List[int] = []) -> np.ndarray:
+        inverse_indices = []
+        if len(indices) != 0:
+            assert len(indices) <= self._num_envs, (
+                "Number of indices exceeds the number of environments."
+            )
+            inverse_indices = [i for i in range(self._num_envs) if i not in indices]
+
+        for i, o in enumerate(self._observation_history):
+            if (len(indices) == 0) or i in indices:
+                o.clear()
+                self._observation_history[i] = o
 
         if self.eval_mode:
-            return self.update(obs)
+            self._update(obs)
+            # NOTE: If resetting asynchronously with indices, make sure to
+            # always fill in the reset envs up to the current history.
+            if len(inverse_indices) != 0:
+                current_history_len = len(self._observation_history[inverse_indices[0]])
+                for _ in range(current_history_len - 1):
+                    self._update(obs, indices)
+            return self.get()
 
+        if len(inverse_indices) != 0:
+            self._update(obs, inverse_indices)
         for _ in range(self.history_length):
-            self.update(obs)
+            self._update(obs, indices)
         return self.get()
 
     def update(self, obs) -> np.ndarray:
+        self._update(obs)
+        return self.get()
+
+    def get(self) -> np.ndarray:
+        return np.array(self._observation_history)  # shape (num_envs, length, obs_size)
+
+    def _update(self, obs, indices: List[int] = []):
         assert self.observation_space.shape == obs.shape, (
             "Observation shape does not match configured space."
+        )
+        assert (len(indices) == 0) or (len(indices) <= self._num_envs), (
+            "Number of indices exceeds the number of environments."
         )
 
         if self._num_envs == 1:
             # NOTE: Make sure obs have the right shape in case they come from a single vectorized env.
             self._observation_history[0].append(obs.squeeze())
-            return self.get()
+            return
 
         for i in range(self._num_envs):
-            self._observation_history[i].append(obs[i, :])
-        return self.get()
-
-    def get(self) -> np.ndarray:
-        return np.array(self._observation_history)  # shape (num_envs, length, obs_size)
+            if (len(indices) == 0) or i in indices:
+                self._observation_history[i].append(obs[i, :])
