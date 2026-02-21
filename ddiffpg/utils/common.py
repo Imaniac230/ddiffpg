@@ -34,7 +34,7 @@ def init_wandb(cfg):
     return wandb_run
 
 
-def preprocess_cfg(cfg, if_ddiffpg=True):
+def preprocess_cfg(cfg, if_ddiffpg=True, if_transformer=False):
     # process cfg for different environments
     if cfg.env.name == 'antmaze-v1':
         cfg.env.resolution = 255
@@ -44,7 +44,7 @@ def preprocess_cfg(cfg, if_ddiffpg=True):
             cfg.algo.cluster_threshold = 50
     elif cfg.env.name == 'antmaze-v2':
         cfg.env.resolution = 357
-        cfg.max_step = 3000000
+        cfg.max_step = 6000000 if if_transformer else 3000000
         if if_ddiffpg:
             cfg.algo.cluster_threshold = 70
     elif cfg.env.name == 'antmaze-v3':
@@ -60,7 +60,7 @@ def preprocess_cfg(cfg, if_ddiffpg=True):
     else:
         if if_ddiffpg:
             cfg.algo.use_downsampling = True
-        cfg.max_step = 3000000
+        cfg.max_step = 6000000 if if_transformer else 3000000
     return cfg
 
 def load_class_from_path(cls_name, path):

@@ -10,8 +10,9 @@ from dtaidistance import dtw_ndim
 from collections import deque
 
 
-#TODO(velocity-space-clustering): using the raw wheel velocities directly will not be optimal,
-# we should encode the observations into latents
+#FIXME(velocity-space-clustering): we'll want to perform clustering based on some combination of
+# wheel observations, lin/ang velocity/acceleration observations, and environment params, since multiple
+# velocity (and possibly other variables as well) observations can still correspond to a single mode
 
 
 class DiffusionGoalBuffer:
@@ -52,8 +53,9 @@ class DiffusionGoalBuffer:
         ret = create_buffer(capacity=(self.max_episode_len, self.env_num), obs_dim=obs_dim, action_dim=action_dim, obs_hist_dim=obs_hist_dim, device=device)
         self.traj_state, self.traj_action, self.traj_next_state, self.traj_reward, self.traj_done, self.traj_state_hist, self.traj_next_state_hist = ret
         self.traj_target_action = torch.empty_like(self.traj_action)
-        # initialize all steps in an environment according to its index and number of possible horizons to avoid merging consecutive horizons with the same ids
-        env_offset = torch.arange(self.env_num, device=self.device).view(-1, 1) * (self.max_episode_len // self.horizon_len) if self.horizon_len > 0 else 0
+        # initialize all steps in an environment according to its index and number of timesteps (assuming worst case
+        # of a new horizon at each step) to avoid merging consecutive horizons with the same ids
+        env_offset = torch.arange(self.env_num, device=self.device).view(-1, 1) * self.max_episode_len
         self.traj_horizon_id = torch.zeros_like(self.traj_done).long() + env_offset
         self.replay_buffer = DiffusionReplayBuffer(capacity=capacity,
                               obs_dim=obs_dim,
@@ -63,7 +65,7 @@ class DiffusionGoalBuffer:
                               device=device)
 
     @torch.no_grad()
-    def add_to_buffer(self, obs, action, reward, next_obs, done, info, obs_hist=None, next_obs_hist=None, horizon_start=False):
+    def add_to_buffer(self, obs, action, reward, next_obs, done, info, obs_hist=None, next_obs_hist=None, horizon_start_envs=[]):
         assert self.env_num == info['step'].shape[0]
         
         # NOTE: This buffer always receives a single time/env step of data, since the data is always being plugged in one step at a time.
@@ -85,7 +87,7 @@ class DiffusionGoalBuffer:
             if self.traj_next_state_hist is not None and next_obs_hist is not None:
                 self.traj_next_state_hist[int(info['step'][env_id])-1][env_id] = next_obs_hist[env_id].clone()
 
-            if horizon_start:
+            if env_id in horizon_start_envs:
                 self.traj_horizon_id[int(info['step'][env_id])-1:, env_id] = 1 + self.traj_horizon_id[int(info['step'][env_id])-1][env_id]
 
             self.temp_state.append(self.traj_state[:int(info['step'][env_id]), env_id].clone())
@@ -165,8 +167,9 @@ class DiffusionGoalBuffer:
                 self.traj_state_hist[:, info['indices']] = torch.zeros((self.max_episode_len, info['indices'].shape[0], *self.obs_hist_dim)).to(self.device)
             if self.traj_next_state_hist is not None:
                 self.traj_next_state_hist[:, info['indices']] = torch.zeros((self.max_episode_len, info['indices'].shape[0], *self.obs_hist_dim)).to(self.device)
-            # initialize all steps in an environment according to its index and number of possible horizons to avoid merging consecutive horizons with the same ids
-            env_offset = info['indices'].view(-1, 1) * (self.max_episode_len // self.horizon_len) if self.horizon_len > 0 else 0
+            # initialize all steps in an environment according to its index and number of timesteps (assuming worst case
+            # of a new horizon at each step) to avoid merging consecutive horizons with the same ids
+            env_offset = info['indices'].view(-1, 1) * self.max_episode_len
             self.traj_horizon_id[:, info['indices']] = torch.zeros((self.max_episode_len, info['indices'].shape[0], 1), dtype=torch.long).to(self.device) + env_offset
 
     

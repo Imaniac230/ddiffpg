@@ -180,12 +180,12 @@ class AgentDDiffPG(ActorCriticBase):
             traj_dones[:, i] = done
             traj_rewards[:, i] = reward
             traj_next_states[:, i] = next_obs
-            obs = next_obs
-            obs_hist = next_obs_hist
             if traj_states_hist is not None and obs_hist is not None:
                 traj_states_hist[:, i] = obs_hist
             if traj_next_states_hist is not None and next_obs_hist is not None:
                 traj_next_states_hist[:, i] = next_obs_hist
+            obs = next_obs
+            obs_hist = next_obs_hist
         self.obs = obs
         self.obs_hist = obs_hist
 

@@ -4,7 +4,10 @@ from torch.nn.utils import clip_grad_norm_
 from ddiffpg.models.mlp import RNDModel
 from ddiffpg.utils.torch_util import RunningMeanStd
 
-#TODO(velocity-space-novelty): using the positional cosine embeddings for wheel velocities will not be optimal
+#FIXME(velocity-space-novelty): we want to promote exploration over the target space, so we should use the target
+# variables (lin/ang velocities), not the controls, but we cannot use linear velocities in observations
+# this is only used for training, so it doesn't have to use the actual observations, we can simply store linear
+# velocities from sim separately in the RB and compose the correct input data before calling intrinsic forwards
 
 class IntrinsicM:
     def __init__(self, obs_dim, type='noveld', env_name=None, normalize=True, pos_enc=True, L=10, warm_up=1000, fused_adam_w=False, device='cuda'):

@@ -152,33 +152,37 @@ class AgentDTDiffPG(ActorCriticBase):
             traj_states_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
             traj_next_states_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
 
-        # initialize all steps in an environment according to its index and number of possible horizons to avoid merging consecutive horizons with the same ids
-        env_offset = torch.arange(self.cfg.num_envs, device=self.device).view(-1, 1) * (timesteps // self.cfg.algo.horizon_len) if self.cfg.algo.horizon_len > 0 else 0
+        # initialize all steps in an environment according to its index and number of timesteps (assuming worst case
+        # of a new horizon at each step) to avoid merging consecutive horizons with the same ids
+        env_offset = torch.arange(self.cfg.num_envs, device=self.device).view(-1, 1) * timesteps
         traj_horizon_ids = torch.zeros_like(traj_dones).long() + env_offset
+        #TODO(multi-env-horizon): a lot of this horizon and special action management code now has to be duplicated
+        # around in multiple places, we should instead create a nice reusable helper module for that
+        horizon_lens = torch.ones(self.cfg.num_envs).to(self.device)
+        target_horizon_lens = torch.ones(self.cfg.num_envs).to(self.device) * self.cfg.algo.target_horizon_len
+        horizon_start_indices = torch.arange(self.cfg.num_envs, device=self.device)
         
         obs = self.obs
         obs_hist = self.obs_hist
         self.p = self.get_exp_p(total_steps)
         for i in range(timesteps):
-            #TODO(multi-env-horizon): this will have to be changed to also account for individual env resets for each env,
-            # otherwise we could be incorrectly maintaining a single horizon over different episodes
-            horizon_start: bool = (i % self.cfg.algo.horizon_len) == 0
-            if horizon_start:
-                traj_horizon_ids[:, i:] = 1 + traj_horizon_ids[:, i].view(-1, 1)
-
             if self.cfg.algo.obs_norm:
                 self.obs_rms.update(obs)
             if random:
                 #NOTE: Using the built-in env action space sampler instead of a customized function here.
                 action = torch.tensor(env.env.action_space.sample(), device=self.cfg.device)
             else:
-                if len(self.actions) == 0:
-                    #TODO(multi-env-horizon): this will have to be changed to keep track of actions for each env independently,
-                    # to account for independent env resets, otherwise we could be incorrectly executing horizon actions after reset
+                target_horizon_start_indices = torch.where(target_horizon_lens <= 0)[0]
+                new_horizon_indices = torch.cat([target_horizon_start_indices, horizon_start_indices]).unique()
+                if len(new_horizon_indices) != 0:
+                    actions_bcp = deepcopy(self.actions)
+
+                    # generate actions according to prediction type (as in diffusion_policy)
                     embedded_obs = add_embedding(obs, self.explore_embedding, p=self.p, modes=self.mode_embedding if self.cfg.algo.exp.mode_embedding else [])
                     actions = self.get_actions(embedded_obs, obs_hist, sample=True)
                     if self.cfg.algo.predict_only_future_actions:
-                        assert horizon_start
+                        if len(target_horizon_start_indices) != 0:
+                            assert torch.all(horizon_start_indices == target_horizon_start_indices)
                         # (B, T, action_dim) -> (T, B, action_dim)
                         self.actions.extend(actions.transpose(0, 1))
                     else:
@@ -189,7 +193,17 @@ class AgentDTDiffPG(ActorCriticBase):
                         end = start + self.cfg.algo.target_horizon_len
                         # (B, T, action_dim) -> (T, B, action_dim)
                         self.actions.extend(actions[:, start:end].transpose(0, 1))
+
+                    # NOTE: We're generating new actions for envs, where a new horizon has started or a target horizon was depleted,
+                    # but must still keep all previously predicted actions from envs, where any horizon is still valid.
+                    inverse_indices = [env_id for env_id in range(self.cfg.num_envs) if env_id not in new_horizon_indices]
+                    if len(inverse_indices) != 0:
+                        for t, a in enumerate(actions_bcp):
+                            self.actions[t][inverse_indices, :] = a[inverse_indices, :]
+                    target_horizon_lens[new_horizon_indices] = self.cfg.algo.target_horizon_len
+                assert len(self.actions) != 0
                 action = self.actions.popleft()
+                target_horizon_lens -= 1
 
             next_obs, reward, done, next_obs_hist, info = env.step(action)
             traj_info = self.update_tracker(reward, done)
@@ -198,25 +212,38 @@ class AgentDTDiffPG(ActorCriticBase):
             if 'antmaze' in self.cfg.env.name:
                 self.pos_history.update_mat(obs[:, :2].cpu())
 
+            # NOTE: If an env episode finishes now, we start a new horizon in the next step.
+            terminated_or_truncated = deepcopy(done)
             if self.cfg.algo.handle_timeout:
                 done = handle_timeout(done, info)
 
             # add data to diffusion buffer
             if 'success' in info.keys():
                 traj_info['success'] = info['success']
-            self.diffusion_buffer.add_to_buffer(obs, action, reward * self.cfg.algo.reward_scale, next_obs, done, traj_info, obs_hist, next_obs_hist, horizon_start)
+            self.diffusion_buffer.add_to_buffer(obs, action, reward * self.cfg.algo.reward_scale, next_obs, done, traj_info, obs_hist, next_obs_hist, horizon_start_indices)
 
             traj_states[:, i] = obs
             traj_actions[:, i] = action
             traj_dones[:, i] = done
             traj_rewards[:, i] = reward
             traj_next_states[:, i] = next_obs
-            obs = next_obs
-            obs_hist = next_obs_hist
             if traj_states_hist is not None and obs_hist is not None:
                 traj_states_hist[:, i] = obs_hist
             if traj_next_states_hist is not None and next_obs_hist is not None:
                 traj_next_states_hist[:, i] = next_obs_hist
+
+            if len(horizon_start_indices) != 0:
+                traj_horizon_ids[horizon_start_indices, i:] = 1 + traj_horizon_ids[horizon_start_indices, i].view(-1, 1)
+                horizon_lens[horizon_start_indices] = 1
+            horizon_lens += 1
+
+            # update horizon start indices for the next step
+            horizon_start = torch.zeros_like(terminated_or_truncated)
+            horizon_start[horizon_lens > self.cfg.algo.horizon_len] = 1
+            horizon_start_indices = torch.where(torch.logical_or(terminated_or_truncated, horizon_start))[0]
+
+            obs = next_obs
+            obs_hist = next_obs_hist
         self.obs = obs
         self.obs_hist = obs_hist
 
@@ -328,7 +355,7 @@ class AgentDTDiffPG(ActorCriticBase):
             state_horizon = self.reshape_to_horizon(state, horizon_id)
             target_action_horizon = self.reshape_to_horizon(target_action, horizon_id)
             state_hist_horizon = self.reshape_to_horizon(state_hist, horizon_id)
-            # extract states according to prediction type
+            # extract states according to prediction type (as in diffusion_policy)
             if self.cfg.algo.predict_only_future_actions:
                 state_horizon = state_horizon[:, 0]
                 state_hist_horizon = state_hist_horizon[:, 0]

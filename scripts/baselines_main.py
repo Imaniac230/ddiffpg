@@ -13,6 +13,7 @@ from loguru import logger
 from PIL import Image
 from pathlib import Path
 from collections import deque
+from copy import deepcopy
 
 import ddiffpg
 from ddiffpg.algo import alg_name_to_path
@@ -28,10 +29,11 @@ from ddiffpg.wrappers.pybullet_wrapper import PybulletEnvWrapper
 from ddiffpg.utils.common import Tracker, preprocess_cfg
 from ddiffpg.utils.plot_util import plot_traj
 
-    
+
 @hydra.main(config_path=ddiffpg.LIB_PATH.joinpath('cfg').as_posix(), config_name="default")
 def main(cfg: DictConfig):
-    cfg = preprocess_cfg(cfg, if_ddiffpg=False)
+    is_transformer_policy = cfg.algo.name == "TDIPO"
+    cfg = preprocess_cfg(cfg, if_ddiffpg=False, if_transformer=is_transformer_policy)
     set_random_seed(cfg.seed)
     # capture_keyboard_interrupt()
     # wandb_run = init_wandb(cfg)
@@ -77,7 +79,6 @@ def main(cfg: DictConfig):
     agent.reset_agent()
     ret_max = float('-inf')
     is_off_policy = cfg.algo.name != 'PPO'
-    is_transformer_policy = cfg.algo.name == "TDIPO"
     if is_off_policy:
         memory = ReplayBuffer(capacity=int(cfg.algo.memory_size),
                               obs_dim=agent.obs_dim,
@@ -107,15 +108,24 @@ def main(cfg: DictConfig):
             obs, obs_hist = eval_env.reset()
             if is_transformer_policy:
                 actions.clear()
+                # TODO(multi-env-horizon): a lot of this horizon and special action management code now has to be duplicated
+                # around in multiple places, we should instead create a nice reusable helper module for that
+                target_horizon_lens = torch.ones(num_envs).to(cfg.device) * cfg.algo.target_horizon_len
+                horizon_start_indices = torch.arange(num_envs, device=cfg.device)
             for i_step in range(max_step):  # run an episode
                 if cfg.algo.obs_norm:
                     action = actor(normalizer.normalize(obs), obs_hist)
                 else:
                     action = actor(obs, obs_hist).detach()
                 if is_transformer_policy:
-                    if len(actions) == 0:
-                        # TODO(multi-env-horizon): this will have to be changed to keep track of actions for each env independently,
-                        # to account for independent env resets, otherwise we could be incorrectly executing horizon actions after reset
+                    target_horizon_start_indices = torch.where(target_horizon_lens <= 0)[0]
+                    new_horizon_indices = torch.cat(
+                        [target_horizon_start_indices, horizon_start_indices]
+                    ).unique()
+                    if len(new_horizon_indices) != 0:
+                        actions_bcp = deepcopy(actions)
+
+                        # generate actions according to prediction type (as in diffusion_policy)
                         if cfg.algo.predict_only_future_actions:
                             # (B, T, action_dim) -> (T, B, action_dim)
                             actions.extend(action.transpose(0, 1))
@@ -124,12 +134,24 @@ def main(cfg: DictConfig):
                             end = start + cfg.algo.target_horizon_len
                             # (B, T, action_dim) -> (T, B, action_dim)
                             actions.extend(action[:, start:end].transpose(0, 1))
+
+                        # NOTE: We're generating new actions for envs, where a new horizon has started or a target horizon was depleted,
+                        # but must still keep all previously predicted actions from envs, where any horizon is still valid.
+                        inverse_indices = [env_id for env_id in range(num_envs) if env_id not in new_horizon_indices]
+                        if len(inverse_indices) != 0:
+                            for t, a in enumerate(actions_bcp):
+                                actions[t][inverse_indices, :] = a[inverse_indices, :]
+                        target_horizon_lens[new_horizon_indices] = cfg.algo.target_horizon_len
+                    assert len(actions) != 0
                     action = actions.popleft()
+                    target_horizon_lens -= 1
                 next_obs, reward, done, next_obs_hist, info = eval_env.step(action)
                 current_returns += reward
                 current_lengths += 1
                 traj_states.append(obs[:, :2].cpu().numpy())
                 env_done_indices = torch.where(done)[0]
+                if is_transformer_policy:
+                    horizon_start_indices = env_done_indices
                 return_tracker.update(current_returns[env_done_indices])
                 step_tracker.update(current_lengths[env_done_indices])
                 current_returns[env_done_indices] = 0
