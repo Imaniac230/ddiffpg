@@ -46,7 +46,8 @@ class AgentDDiffPG(ActorCriticBase):
                                          self.action_dim,
                                          self.cfg.num_envs,
                                          self.cfg.algo.nstep,
-                                         obs_hist_dim=self.obs_hist_dim,
+                                         self.obs_hist_dim,
+                                         self.goal_obs_dim,
                                          device=self.device)
 
         self.diffusion_buffer = DiffusionGoalBuffer(
@@ -57,14 +58,15 @@ class AgentDDiffPG(ActorCriticBase):
                 num_envs=self.cfg.num_envs,
                 max_episode_len=self.max_episode_len,
                 obs_hist_dim=self.obs_hist_dim,
+                goal_obs_dim=self.goal_obs_dim,
                 device=self.device
         )
 
         if 'antmaze' in self.cfg.env.name:
             self.pos_history = DensityTracker(self.cfg.env.env_kwargs, resolution=self.cfg.env.resolution)
-        self.intrinsic = IntrinsicM(self.obs_dim, 
-                                    type=self.cfg.intrinsic.type, 
-                                    env_name=self.cfg.env.name, 
+        self.intrinsic = IntrinsicM(self.obs_dim + (self.goal_obs_dim if 'Orpheus' in self.cfg.env.name else 0),
+                                    type=self.cfg.intrinsic.type,
+                                    env_name=self.cfg.env.name,
                                     normalize=self.cfg.intrinsic.normalize,
                                     pos_enc=self.cfg.intrinsic.pos_enc,
                                     L=self.cfg.intrinsic.L,
@@ -142,22 +144,25 @@ class AgentDDiffPG(ActorCriticBase):
         traj_next_states = torch.empty((self.cfg.num_envs, timesteps) + (*obs_dim,)).to(self.device)
         traj_dones = torch.empty((self.cfg.num_envs, timesteps)).to(self.device)
         traj_states_hist = None
-        traj_next_states_hist = None
-        if self.obs_hist_dim is not None:
+        if self.obs_hist_dim[0] != 0:
             traj_states_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
-            traj_next_states_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
+        traj_goal_obs = None
+        traj_next_goal_obs = None
+        if self.goal_obs_dim != 0:
+            traj_goal_obs = torch.empty((self.cfg.num_envs, timesteps) + (self.goal_obs_dim,), device=self.device)
+            traj_next_goal_obs = torch.empty((self.cfg.num_envs, timesteps) + (self.goal_obs_dim,), device=self.device)
         
         obs = self.obs
         obs_hist = self.obs_hist
         self.p = self.get_exp_p(total_steps)
         for i in range(timesteps):
             if self.cfg.algo.obs_norm:
-                self.obs_rms.update(obs)
+                self.obs_rms.update(obs['observation'])
             if random:
                 #NOTE: Using the built-in env action space sampler instead of a customized function here.
                 action = torch.tensor(env.env.action_space.sample(), device=self.cfg.device)
             else:
-                embedded_obs = add_embedding(obs, self.explore_embedding, p=self.p, modes=self.mode_embedding if self.cfg.algo.exp.mode_embedding else [])
+                embedded_obs = add_embedding(obs['observation'], self.explore_embedding, p=self.p, modes=self.mode_embedding if self.cfg.algo.exp.mode_embedding else [])
                 action = self.get_actions(embedded_obs, obs_hist, sample=True)
 
             next_obs, reward, done, next_obs_hist, info = env.step(action)
@@ -165,7 +170,7 @@ class AgentDDiffPG(ActorCriticBase):
 
             # to draw exploration density
             if 'antmaze' in self.cfg.env.name:
-                self.pos_history.update_mat(obs[:, :2].cpu())
+                self.pos_history.update_mat(obs['observation'][:, :2].cpu())
 
             if self.cfg.algo.handle_timeout:
                 done = handle_timeout(done, info)
@@ -173,17 +178,20 @@ class AgentDDiffPG(ActorCriticBase):
             # add data to diffusion buffer
             if 'success' in info.keys():
                 traj_info['success'] = info['success']
-            self.diffusion_buffer.add_to_buffer(obs, action, reward * self.cfg.algo.reward_scale, next_obs, done, traj_info, obs_hist, next_obs_hist)
+            self.diffusion_buffer.add_to_buffer(obs['observation'], action, reward * self.cfg.algo.reward_scale, next_obs['observation'], done, traj_info, obs_hist, obs['achieved_goal'], next_obs['achieved_goal'])
 
-            traj_states[:, i] = obs
+            traj_states[:, i] = obs['observation']
             traj_actions[:, i] = action
             traj_dones[:, i] = done
             traj_rewards[:, i] = reward
-            traj_next_states[:, i] = next_obs
+            traj_next_states[:, i] = next_obs['observation']
             if traj_states_hist is not None and obs_hist is not None:
                 traj_states_hist[:, i] = obs_hist
-            if traj_next_states_hist is not None and next_obs_hist is not None:
-                traj_next_states_hist[:, i] = next_obs_hist
+            if traj_goal_obs is not None:
+                traj_goal_obs[:, i] = obs['achieved_goal']
+            if traj_next_goal_obs is not None:
+                traj_next_goal_obs[:, i] = next_obs['achieved_goal']
+
             obs = next_obs
             obs_hist = next_obs_hist
         self.obs = obs
@@ -207,16 +215,28 @@ class AgentDDiffPG(ActorCriticBase):
 
             # intrinsic reward
             obs, next_obs, reward = [], [], []
+            goal_obs, next_goal_obs = [], []
             self.num_mode = len(data_list)
             for i in range(len(data_list)):
                 obs.append(data_list[i]["batch"][0])
                 next_obs.append(data_list[i]["batch"][4])
                 reward.append(data_list[i]["batch"][3])
+                if data_list[i]["batch"][7] is not None:
+                    goal_obs.append(data_list[i]["batch"][7])
+                if data_list[i]["batch"][8] is not None:
+                    next_goal_obs.append(data_list[i]["batch"][8])
             obs = torch.cat(obs)
             next_obs = torch.cat(next_obs)
-            reward = torch.cat(reward) 
+            reward = torch.cat(reward)
+            if goal_obs:
+                goal_obs = torch.cat(goal_obs)
+                obs = self.intrinsic.join_obs(obs, goal_obs)
+            if next_goal_obs:
+                next_goal_obs = torch.cat(next_goal_obs)
+                next_obs = self.intrinsic.join_obs(next_obs, next_goal_obs)
             reward_intrinsic = self.intrinsic.compute_reward(obs, next_obs)
             rewards = reward + reward_intrinsic
+            reward_intrinsic += reward.clamp(max=0)
             reward_intrinsic_list.append(reward_intrinsic.mean().item())
             
             prev = 0
@@ -247,6 +267,9 @@ class AgentDDiffPG(ActorCriticBase):
                     embedded_next_state = add_embedding(next_state, embedding)
 
                 # update Q
+                next_obs_hist = None
+                if data_list[i]["batch"][6] is not None:
+                    next_obs_hist = torch.cat([data_list[i]["batch"][6][:, 1:], data_list[i]["batch"][4][:, None, :]], dim=1)
                 critic, critic_loss, critic_grad_norm = self.update_critic(
                         critic=data_list[i]["Q"]["Q"], 
                         critic_target=data_list[i]["Q"]["target_Q"], 
@@ -257,7 +280,7 @@ class AgentDDiffPG(ActorCriticBase):
                         next_obs=data_list[i]["batch"][4],
                         embedded_next_obs=embedded_next_state,
                         done=data_list[i]["batch"][5],
-                        next_obs_hist=data_list[i]["batch"][7])
+                        next_obs_hist=next_obs_hist)
                 soft_update(critic_target, critic, self.cfg.algo.tau)
                 critic_loss_list.append(critic_loss)
                 critic_grad_list.append(critic_grad_norm)

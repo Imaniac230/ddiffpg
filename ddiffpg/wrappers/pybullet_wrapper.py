@@ -18,6 +18,9 @@ class PybulletEnvWrapper:
             self.env.observation_space["observation"].shape[1]
         )
         self.action_space = np.zeros(self.env.action_space.shape[1])
+        self.goal_observation_space = np.zeros(
+            self.env.observation_space["achieved_goal"].shape[1]
+        )
         self.max_episode_length = 100
         self.use_history = use_observation_history
         self.observation_tracker = ObservationTracker(
@@ -30,7 +33,6 @@ class PybulletEnvWrapper:
     def reset(self):
         ob, info = self.env.reset()
         ob_hist = self.observation_tracker.reset(ob["observation"])
-        ob = self.cast(ob["observation"])
         return self.cast(ob), self.cast(ob_hist) if self.use_history else None
 
     def step(self, actions):
@@ -46,7 +48,6 @@ class PybulletEnvWrapper:
             next_obs_history = self.observation_tracker.reset(
                 next_obs["observation"], done_indices
             )
-        next_obs = self.cast(next_obs["observation"])
         timeout = torch.tensor(truncated).bool().to(self.device)
         success = torch.tensor(terminated).to(self.device)
         info_ret = {"time_outs": timeout, "success": success}
@@ -60,5 +61,6 @@ class PybulletEnvWrapper:
         )
 
     def cast(self, x):
-        x = torch.tensor(x).to(self.device)
-        return x
+        if isinstance(x, dict):
+            return {k: torch.tensor(v).to(self.device) for k, v in x.items()}
+        return torch.tensor(x).to(self.device)

@@ -21,6 +21,8 @@ class D4RLEnvWrapper:
         self.env = env
         self.observation_space = np.zeros(self.env.observation_space.shape[1])
         self.action_space = np.zeros(self.env.action_space.shape[1])
+        # TODO(goal-aware-antmaze): integrate the actual goal obs from env
+        self.goal_observation_space = np.zeros(0)
         self.max_episode_length = episode_len
         self.use_history = use_observation_history
         self.observation_tracker = ObservationTracker(
@@ -33,6 +35,12 @@ class D4RLEnvWrapper:
     def reset(self):
         ob = self.env.reset()
         ob_hist = self.observation_tracker.reset(ob)
+        # TODO(goal-aware-antmaze): integrate the actual goal obs from env
+        ob = {
+            "observation": ob,
+            "achieved_goal": np.empty(0),
+            "desired_goal": np.empty(0),
+        }
         return self.cast(ob), self.cast(ob_hist) if self.use_history else None
 
     def step(self, actions):
@@ -57,6 +65,12 @@ class D4RLEnvWrapper:
                     success[i] = infos[i]["success"]
         info_ret = {"time_outs": timeout, "success": success}
 
+        # TODO(goal-aware-antmaze): integrate the actual goal obs from env
+        next_obs = {
+            "observation": next_obs,
+            "achieved_goal": np.empty(0),
+            "desired_goal": np.empty(0),
+        }
         return (
             self.cast(next_obs),
             self.cast(rewards),
@@ -66,8 +80,9 @@ class D4RLEnvWrapper:
         )
 
     def cast(self, x):
-        x = torch.Tensor(x).to(self.device)
-        return x
+        if isinstance(x, dict):
+            return {k: torch.Tensor(v).to(self.device) for k, v in x.items()}
+        return torch.Tensor(x).to(self.device)
 
 
 @dataclass

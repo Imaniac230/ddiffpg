@@ -8,6 +8,7 @@ from scipy.cluster.hierarchy import linkage, fcluster
 from scipy.spatial.distance import squareform
 from dtaidistance import dtw_ndim
 from collections import deque
+from typing import Tuple
 
 
 #FIXME(velocity-space-clustering): we'll want to perform clustering based on some combination of
@@ -16,11 +17,22 @@ from collections import deque
 
 
 class DiffusionGoalBuffer:
-    def __init__(self, cfg, capacity: int, obs_dim: int, action_dim: int, num_envs: int, max_episode_len=1000, obs_hist_dim=None, horizon_len=0, device='cpu'):
+    def __init__(self, cfg,
+                 capacity: int,
+                 obs_dim: int,
+                 action_dim: int,
+                 num_envs: int,
+                 max_episode_len: int = 1000,
+                 obs_hist_dim: Tuple[int, int] = (0,0),
+                 goal_obs_dim: int = 0,
+                 horizon_len: int = 0,
+                 device='cpu',
+                 ):
         self.cfg = cfg
         self.obs_dim = obs_dim
         self.action_dim = action_dim
         self.obs_hist_dim = obs_hist_dim
+        self.goal_obs_dim = goal_obs_dim
         self.device = device
         self.env_num = num_envs
         self.max_episode_len = max_episode_len
@@ -50,8 +62,9 @@ class DiffusionGoalBuffer:
         self.Qs = [explore_Q] + Qs
         self.embeddings = embeddings
         # temp trajectory storage
-        ret = create_buffer(capacity=(self.max_episode_len, self.env_num), obs_dim=obs_dim, action_dim=action_dim, obs_hist_dim=obs_hist_dim, device=device)
-        self.traj_state, self.traj_action, self.traj_next_state, self.traj_reward, self.traj_done, self.traj_state_hist, self.traj_next_state_hist = ret
+        ret = create_buffer(capacity=(self.max_episode_len, self.env_num), obs_dim=obs_dim, action_dim=action_dim, obs_hist_dim=obs_hist_dim, goal_obs_dim=goal_obs_dim, device=device)
+        self.traj_state, self.traj_action, self.traj_next_state, self.traj_reward, self.traj_done,\
+            self.traj_state_hist, self.traj_goal_state, self.traj_next_goal_state = ret
         self.traj_target_action = torch.empty_like(self.traj_action)
         # initialize all steps in an environment according to its index and number of timesteps (assuming worst case
         # of a new horizon at each step) to avoid merging consecutive horizons with the same ids
@@ -61,18 +74,20 @@ class DiffusionGoalBuffer:
                               obs_dim=obs_dim,
                               action_dim=action_dim,
                               obs_hist_dim=obs_hist_dim,
+                              goal_obs_dim=goal_obs_dim,
                               horizon_len=horizon_len,
                               device=device)
 
     @torch.no_grad()
-    def add_to_buffer(self, obs, action, reward, next_obs, done, info, obs_hist=None, next_obs_hist=None, horizon_start_envs=[]):
+    def add_to_buffer(self, obs, action, reward, next_obs, done, info, obs_hist=None, goal_obs=None, next_goal_obs=None, horizon_start_envs=[]):
         assert self.env_num == info['step'].shape[0]
         
         # NOTE: This buffer always receives a single time/env step of data, since the data is always being plugged in one step at a time.
         # The traj_ buffers are only used to fill in the temp_ buffers (all latest steps) and the replay buffer (only complete rollout steps).
         # The temp_ buffers have shape (total steps, dim) - steps from all envs concatenated together in total steps,
         # only the exploration (zero) mode adds some data from the temp buffers to the batch.
-        self.temp_state, self.temp_action, self.temp_reward, self.temp_next_state, self.temp_done, self.temp_state_hist, self.temp_next_state_hist = [], [], [], [], [], [], []
+        self.temp_state, self.temp_action, self.temp_reward, self.temp_next_state, self.temp_done,\
+            self.temp_state_hist, self.temp_goal_state, self.temp_next_goal_state = [], [], [], [], [], [], [], []
         self.temp_horizon_id = []
         # copy the obs, action, ..., into temp storage
         for env_id in range(self.env_num):
@@ -84,8 +99,10 @@ class DiffusionGoalBuffer:
             self.traj_done[int(info['step'][env_id])-1][env_id] = done[env_id].clone()
             if self.traj_state_hist is not None and obs_hist is not None:
                 self.traj_state_hist[int(info['step'][env_id])-1][env_id] = obs_hist[env_id].clone()
-            if self.traj_next_state_hist is not None and next_obs_hist is not None:
-                self.traj_next_state_hist[int(info['step'][env_id])-1][env_id] = next_obs_hist[env_id].clone()
+            if self.traj_goal_state is not None and goal_obs is not None:
+                self.traj_goal_state[int(info['step'][env_id])-1][env_id] = goal_obs[env_id].clone()
+            if self.traj_next_goal_state is not None and next_goal_obs is not None:
+                self.traj_next_goal_state[int(info['step'][env_id])-1][env_id] = next_goal_obs[env_id].clone()
 
             if env_id in horizon_start_envs:
                 self.traj_horizon_id[int(info['step'][env_id])-1:, env_id] = 1 + self.traj_horizon_id[int(info['step'][env_id])-1][env_id]
@@ -97,8 +114,10 @@ class DiffusionGoalBuffer:
             self.temp_done.append(self.traj_done[:int(info['step'][env_id]), env_id].clone())
             if self.traj_state_hist is not None:
                 self.temp_state_hist.append(self.traj_state_hist[:int(info['step'][env_id]), env_id].clone())
-            if self.traj_next_state_hist is not None:
-                self.temp_next_state_hist.append(self.traj_next_state_hist[:int(info['step'][env_id]), env_id].clone())
+            if self.traj_goal_state is not None:
+                self.temp_goal_state.append(self.traj_goal_state[:int(info['step'][env_id]), env_id].clone())
+            if self.traj_next_goal_state is not None:
+                self.temp_next_goal_state.append(self.traj_next_goal_state[:int(info['step'][env_id]), env_id].clone())
             
             new_temp_horizon_id = self.traj_horizon_id[:int(info['step'][env_id]), env_id].clone()
             if self.temp_horizon_id and (self.temp_horizon_id[-1][-1] == new_temp_horizon_id[0]):
@@ -112,8 +131,10 @@ class DiffusionGoalBuffer:
         self.temp_done = torch.cat(self.temp_done).reshape(-1, 1).bool()
         if self.temp_state_hist:
             self.temp_state_hist = torch.cat(self.temp_state_hist).reshape(-1, *self.obs_hist_dim)
-        if self.temp_next_state_hist:
-            self.temp_next_state_hist = torch.cat(self.temp_next_state_hist).reshape(-1, *self.obs_hist_dim)
+        if self.temp_goal_state:
+            self.temp_goal_state = torch.cat(self.temp_goal_state).reshape(-1, self.goal_obs_dim)
+        if self.temp_next_goal_state:
+            self.temp_next_goal_state = torch.cat(self.temp_next_goal_state).reshape(-1, self.goal_obs_dim)
         self.temp_horizon_id = torch.cat(self.temp_horizon_id).reshape(-1, 1).long()
 
         # if there is trajectory done
@@ -121,7 +142,8 @@ class DiffusionGoalBuffer:
             assert info['success'].shape[0] == self.env_num
 
             s_h = None
-            n_s_h = None
+            g_s = None
+            n_g_s = None
             for i in range(info['indices'].shape[0]):
                 k = info['indices'][i].item()
                 success = info['success'][k].item()
@@ -134,8 +156,10 @@ class DiffusionGoalBuffer:
                 d = self.traj_done[:int(info['step'][k].item()), k].clone()
                 if self.traj_state_hist is not None:
                     s_h = self.traj_state_hist[:int(info['step'][k].item()), k].clone()
-                if self.traj_next_state_hist is not None:
-                    n_s_h = self.traj_next_state_hist[:int(info['step'][k].item()), k].clone()
+                if self.traj_goal_state is not None:
+                    g_s = self.traj_goal_state[:int(info['step'][k].item()), k].clone()
+                if self.traj_next_goal_state is not None:
+                    n_g_s = self.traj_next_goal_state[:int(info['step'][k].item()), k].clone()
 
                 traj_horizon_id = self.traj_horizon_id[:int(info['step'][k].item()), k].clone()
                 if self.horizon_len > 0:
@@ -152,7 +176,7 @@ class DiffusionGoalBuffer:
                     self.unsuccess_id.append(self.count)
                     assert len(self.unsuccess_id) == len(self.unsuccess)
 
-                self.replay_buffer.add_to_buffer((s, a, t_a, r, n_s, d, s_h, n_s_h), self.count, traj_horizon_id)
+                self.replay_buffer.add_to_buffer((s, a, t_a, r, n_s, d, s_h, g_s, n_g_s), self.count, traj_horizon_id)
                 self.count += 1
         
         # empty temp traj storage
@@ -165,8 +189,10 @@ class DiffusionGoalBuffer:
             self.traj_done[:, info['indices']] = torch.zeros((self.max_episode_len, info['indices'].shape[0], 1), dtype=torch.bool).to(self.device)
             if self.traj_state_hist is not None:
                 self.traj_state_hist[:, info['indices']] = torch.zeros((self.max_episode_len, info['indices'].shape[0], *self.obs_hist_dim)).to(self.device)
-            if self.traj_next_state_hist is not None:
-                self.traj_next_state_hist[:, info['indices']] = torch.zeros((self.max_episode_len, info['indices'].shape[0], *self.obs_hist_dim)).to(self.device)
+            if self.traj_goal_state is not None:
+                self.traj_goal_state[:, info['indices']] = torch.zeros((self.max_episode_len, info['indices'].shape[0], self.goal_obs_dim)).to(self.device)
+            if self.traj_next_goal_state is not None:
+                self.traj_next_goal_state[:, info['indices']] = torch.zeros((self.max_episode_len, info['indices'].shape[0], self.goal_obs_dim)).to(self.device)
             # initialize all steps in an environment according to its index and number of timesteps (assuming worst case
             # of a new horizon at each step) to avoid merging consecutive horizons with the same ids
             env_offset = info['indices'].view(-1, 1) * self.max_episode_len
@@ -362,7 +388,8 @@ class DiffusionGoalBuffer:
         next_states = []
         dones = []
         states_hist = []
-        next_states_hist = []
+        goal_states = []
+        next_goal_states = []
         horizon_ids = []
         if b_sample != 0:
             if horizon:
@@ -377,9 +404,11 @@ class DiffusionGoalBuffer:
             if data[6] is not None:
                 states_hist.append(data[6])
             if data[7] is not None:
-                next_states_hist.append(data[7])
+                goal_states.append(data[7])
             if data[8] is not None:
-                horizon_ids.append(data[8])
+                next_goal_states.append(data[8])
+            if data[9] is not None:
+                horizon_ids.append(data[9])
         else:
             sample_indices = None
         if b_temp != 0:
@@ -397,8 +426,10 @@ class DiffusionGoalBuffer:
             dones.append(self.temp_done[indices])
             if isinstance(self.temp_state_hist, torch.Tensor):
                 states_hist.append(self.temp_state_hist[indices])
-            if isinstance(self.temp_next_state_hist, torch.Tensor):
-                next_states_hist.append(self.temp_next_state_hist[indices])
+            if isinstance(self.temp_goal_state, torch.Tensor):
+                goal_states.append(self.temp_goal_state[indices])
+            if isinstance(self.temp_next_goal_state, torch.Tensor):
+                next_goal_states.append(self.temp_next_goal_state[indices])
             if horizon_id is not None:
                 if horizon_ids and (horizon_ids[-1][-1] == horizon_id[0]):
                     horizon_id += 1
@@ -411,8 +442,10 @@ class DiffusionGoalBuffer:
             torch.cat(rewards).to(device),
             torch.cat(next_states).to(device),
             torch.cat(dones).to(device).float(),
+            # NOTE: Optional new trajectory elements.
             torch.cat(states_hist).to(device) if states_hist else None,
-            torch.cat(next_states_hist).to(device) if next_states_hist else None,
+            torch.cat(goal_states).to(device) if goal_states else None,
+            torch.cat(next_goal_states).to(device) if next_goal_states else None,
             torch.cat(horizon_ids).to(device) if horizon_ids else None
         ), sample_indices
 

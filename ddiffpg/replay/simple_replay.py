@@ -1,5 +1,6 @@
 import torch
 from copy import deepcopy
+from typing import Tuple
 
 
 def get_horizon_batch_indices(horizon_id_buffer, batch_size, horizon_len, device=None):
@@ -33,7 +34,7 @@ def get_horizon_batch_indices(horizon_id_buffer, batch_size, horizon_len, device
 
     return indices, new_horizon_id
 
-def create_buffer(capacity, obs_dim, action_dim, obs_hist_dim=None, device='cuda'):
+def create_buffer(capacity, obs_dim, action_dim, obs_hist_dim=(0,0), goal_obs_dim=0, device='cuda'):
     if isinstance(capacity, int):
         capacity = (capacity,)
     buf_obs_size = (*capacity, obs_dim) if isinstance(obs_dim, int) else (*capacity, *obs_dim)
@@ -47,20 +48,30 @@ def create_buffer(capacity, obs_dim, action_dim, obs_hist_dim=None, device='cuda
                                dtype=torch.float32, device=device)
     buf_done = torch.empty((*capacity, 1),
                            dtype=torch.bool, device=device)
-    buf_obs_hist = obs_hist_dim if obs_hist_dim is None else torch.empty((*capacity, *obs_hist_dim),
-                          dtype=torch.float32, device=device)
-    buf_next_obs_hist = obs_hist_dim if obs_hist_dim is None else torch.empty((*capacity, *obs_hist_dim),
-                               dtype=torch.float32, device=device)
-    return buf_obs, buf_action, buf_next_obs, buf_reward, buf_done, buf_obs_hist, buf_next_obs_hist
+    buf_obs_hist = None if obs_hist_dim[0] == 0 else torch.empty((*capacity, *obs_hist_dim),
+                                                                 dtype=torch.float32, device=device)
+    buf_goal_obs = None if goal_obs_dim == 0 else torch.empty((*capacity, goal_obs_dim),
+                                                                  dtype=torch.float32, device=device)
+    buf_next_goal_obs = None if goal_obs_dim == 0 else torch.empty((*capacity, goal_obs_dim),
+                                                                  dtype=torch.float32, device=device)
+    return buf_obs, buf_action, buf_next_obs, buf_reward, buf_done, buf_obs_hist, buf_goal_obs, buf_next_goal_obs
 
 
 class ReplayBuffer:
-    def __init__(self, capacity: int, obs_dim: int, action_dim: int, obs_hist_dim=None, horizon_len=1, device='cpu'):
+    def __init__(self, capacity: int,
+                 obs_dim: int,
+                 action_dim: int,
+                 obs_hist_dim: Tuple[int, int] = (0,0),
+                 goal_obs_dim: int = 0,
+                 horizon_len: int = 1,
+                 device='cpu',
+                 ):
         self.obs_dim = obs_dim
         if isinstance(obs_dim, int):
             self.obs_dim = (self.obs_dim,)
         self.action_dim = action_dim
         self.obs_hist_dim = obs_hist_dim
+        self.goal_obs_dim = goal_obs_dim
         self.device = device
         self.next_p = 0  # next pointer
         self.if_full = False
@@ -70,23 +81,26 @@ class ReplayBuffer:
         self.horizon_len = horizon_len
         self.sample_idx = None
 
-        ret = create_buffer(capacity=self.capacity, obs_dim=obs_dim, action_dim=action_dim, obs_hist_dim=obs_hist_dim, device=device)
-        self.buf_obs, self.buf_action, self.buf_next_obs, self.buf_reward, self.buf_done, self.buf_obs_hist, self.buf_next_obs_hist = ret
+        ret = create_buffer(capacity=self.capacity, obs_dim=obs_dim, action_dim=action_dim, obs_hist_dim=obs_hist_dim, goal_obs_dim=goal_obs_dim, device=device)
+        self.buf_obs, self.buf_action, self.buf_next_obs, self.buf_reward, self.buf_done,\
+            self.buf_obs_hist, self.buf_goal_obs, self.buf_next_goal_obs = ret
         self.buf_target_action = torch.empty_like(self.buf_action)
         self.buf_horizon_id = torch.zeros_like(self.buf_done).long()
 
     @torch.no_grad()
     def add_to_buffer(self, trajectory):
-        obs, actions, rewards, next_obs, dones, obs_hist, next_obs_hist, horizon_ids = trajectory
+        obs, actions, rewards, next_obs, dones, obs_hist, goal_obs, next_goal_obs, horizon_ids = trajectory
         obs = obs.reshape(-1, *self.obs_dim)
         actions = actions.reshape(-1, self.action_dim)
         rewards = rewards.reshape(-1, 1)
         next_obs = next_obs.reshape(-1, *self.obs_dim)
         dones = dones.reshape(-1, 1).bool()
-        if obs_hist is not None:
+        if (self.obs_hist_dim[0] != 0) and obs_hist is not None:
             obs_hist = obs_hist.reshape(-1, *self.obs_hist_dim)
-        if next_obs_hist is not None:
-            next_obs_hist = next_obs_hist.reshape(-1, *self.obs_hist_dim)
+        if (self.goal_obs_dim != 0) and goal_obs is not None:
+            goal_obs = goal_obs.reshape(-1, self.goal_obs_dim)
+        if (self.goal_obs_dim != 0) and next_goal_obs is not None:
+            next_goal_obs = next_goal_obs.reshape(-1, self.goal_obs_dim)
         if horizon_ids is not None:
             horizon_ids = horizon_ids.reshape(-1, 1).long()
         p = self.next_p + rewards.shape[0]
@@ -110,8 +124,10 @@ class ReplayBuffer:
             self.buf_done[self.next_p:self.capacity] = dones[:self.capacity - self.next_p]
             if self.buf_obs_hist is not None and obs_hist is not None:
                 self.buf_obs_hist[self.next_p:self.capacity] = obs_hist[:self.capacity - self.next_p]
-            if self.buf_next_obs_hist is not None and next_obs_hist is not None:
-                self.buf_next_obs_hist[self.next_p:self.capacity] = next_obs_hist[:self.capacity - self.next_p]
+            if self.buf_goal_obs is not None and goal_obs is not None:
+                self.buf_goal_obs[self.next_p:self.capacity] = goal_obs[:self.capacity - self.next_p]
+            if self.buf_next_goal_obs is not None and next_goal_obs is not None:
+                self.buf_next_goal_obs[self.next_p:self.capacity] = next_goal_obs[:self.capacity - self.next_p]
             if horizon_ids is not None:
                 self.buf_horizon_id[self.next_p:self.capacity] = horizon_ids[:self.capacity - self.next_p]
 
@@ -123,8 +139,10 @@ class ReplayBuffer:
             self.buf_done[0:p] = dones[-p:]
             if self.buf_obs_hist is not None and obs_hist is not None:
                 self.buf_obs_hist[0:p] = obs_hist[-p:]
-            if self.buf_next_obs_hist is not None and next_obs_hist is not None:
-                self.buf_next_obs_hist[0:p] = next_obs_hist[-p:]
+            if self.buf_goal_obs is not None and goal_obs is not None:
+                self.buf_goal_obs[0:p] = goal_obs[-p:]
+            if self.buf_next_goal_obs is not None and next_goal_obs is not None:
+                self.buf_next_goal_obs[0:p] = next_goal_obs[-p:]
             if horizon_ids is not None:
                 self.buf_horizon_id[0:p] = horizon_ids[-p:]
         else:
@@ -136,8 +154,10 @@ class ReplayBuffer:
             self.buf_done[self.next_p:p] = dones
             if self.buf_obs_hist is not None and obs_hist is not None:
                 self.buf_obs_hist[self.next_p:p] = obs_hist
-            if self.buf_next_obs_hist is not None and next_obs_hist is not None:
-                self.buf_next_obs_hist[self.next_p:p] = next_obs_hist
+            if self.buf_goal_obs is not None and goal_obs is not None:
+                self.buf_goal_obs[self.next_p:p] = goal_obs
+            if self.buf_next_goal_obs is not None and next_goal_obs is not None:
+                self.buf_next_goal_obs[self.next_p:p] = next_goal_obs
             if horizon_ids is not None:
                 if self.buf_horizon_id[self.next_p - 1] == horizon_ids[0]:
                     horizon_ids += 1
@@ -162,8 +182,10 @@ class ReplayBuffer:
             self.buf_reward[indices].to(self.device),
             self.buf_next_obs[indices].to(self.device),
             self.buf_done[indices].to(self.device).float(),
-            self.buf_obs_hist if self.buf_obs_hist is None else self.buf_obs_hist[indices].to(self.device),
-            self.buf_next_obs_hist if self.buf_next_obs_hist is None else self.buf_next_obs_hist[indices].to(self.device),
+            # NOTE: Optional new trajectory elements.
+            self.buf_obs_hist[indices].to(self.device) if self.buf_obs_hist is not None else None,
+            self.buf_goal_obs[indices].to(self.device) if self.buf_goal_obs is not None else None,
+            self.buf_next_goal_obs[indices].to(self.device) if self.buf_next_goal_obs is not None else None,
             horizon_id,
         )
 
@@ -172,12 +194,20 @@ class ReplayBuffer:
         self.buf_target_action[self.sample_idx] = new_action
 
 class DiffusionReplayBuffer:
-    def __init__(self, capacity: int, obs_dim: int, action_dim: int, obs_hist_dim=None, horizon_len=1, device='cpu'):
+    def __init__(self, capacity: int,
+                 obs_dim: int,
+                 action_dim: int,
+                 obs_hist_dim: Tuple[int, int] = (0,0),
+                 goal_obs_dim: int = 0,
+                 horizon_len: int = 1,
+                 device='cpu',
+                 ):
         self.obs_dim = obs_dim
         if isinstance(obs_dim, int):
             self.obs_dim = (self.obs_dim,)
         self.action_dim = action_dim
         self.obs_hist_dim = obs_hist_dim
+        self.goal_obs_dim = goal_obs_dim
         self.device = device
         self.cur_capacity = 0  # current capacity
         self.capacity = int(capacity)
@@ -192,12 +222,13 @@ class DiffusionReplayBuffer:
         self.buf_id = None
         self.buf_target_action = None
         self.buf_obs_hist = None
-        self.buf_next_obs_hist = None
+        self.buf_goal_obs = None
+        self.buf_next_goal_obs = None
         self.buf_horizon_id = None
 
     @torch.no_grad()
     def add_to_buffer(self, trajectory, traj_id, traj_horizon_id):
-        obs, actions, target_actions, rewards, next_obs, dones, obs_hist, next_obs_hist = trajectory
+        obs, actions, target_actions, rewards, next_obs, dones, obs_hist, goal_obs, next_goal_obs = trajectory
         # reformat data
         obs = obs.reshape(-1, *self.obs_dim)
         actions = actions.reshape(-1, self.action_dim)
@@ -206,10 +237,12 @@ class DiffusionReplayBuffer:
         next_obs = next_obs.reshape(-1, *self.obs_dim)
         dones = dones.reshape(-1, 1).bool()
         traj_id = torch.ones_like(rewards) * traj_id
-        if obs_hist is not None:
+        if (self.obs_hist_dim[0] != 0) and obs_hist is not None:
             obs_hist = obs_hist.reshape(-1, *self.obs_hist_dim)
-        if next_obs_hist is not None:
-            next_obs_hist = next_obs_hist.reshape(-1, *self.obs_hist_dim)
+        if (self.goal_obs_dim != 0) and goal_obs is not None:
+            goal_obs = goal_obs.reshape(-1, self.goal_obs_dim)
+        if (self.goal_obs_dim != 0) and next_goal_obs is not None:
+            next_goal_obs = next_goal_obs.reshape(-1, self.goal_obs_dim)
         traj_horizon_id = traj_horizon_id.reshape(-1, 1).long()
         
         if self.buf_obs is None:
@@ -222,8 +255,10 @@ class DiffusionReplayBuffer:
             self.buf_target_action = target_actions
             if obs_hist is not None:
                 self.buf_obs_hist = obs_hist
-            if next_obs_hist is not None:
-                self.buf_next_obs_hist = next_obs_hist
+            if goal_obs is not None:
+                self.buf_goal_obs = goal_obs
+            if next_goal_obs is not None:
+                self.buf_next_goal_obs = next_goal_obs
             self.buf_horizon_id = traj_horizon_id
         else:
             target_actions = target_actions.repeat(self.buf_target_action.shape[0], 1, 1)
@@ -236,8 +271,10 @@ class DiffusionReplayBuffer:
             self.buf_target_action = torch.cat([self.buf_target_action, target_actions], dim=1)
             if self.buf_obs_hist is not None and obs_hist is not None:
                 self.buf_obs_hist = torch.cat([self.buf_obs_hist, obs_hist])
-            if self.buf_next_obs_hist is not None and next_obs_hist is not None:
-                self.buf_next_obs_hist = torch.cat([self.buf_next_obs_hist, next_obs_hist])
+            if self.buf_goal_obs is not None and goal_obs is not None:
+                self.buf_goal_obs = torch.cat([self.buf_goal_obs, goal_obs])
+            if self.buf_next_goal_obs is not None and next_goal_obs is not None:
+                self.buf_next_goal_obs = torch.cat([self.buf_next_goal_obs, next_goal_obs])
             if self.buf_horizon_id[-1] == traj_horizon_id[0]:
                 traj_horizon_id += 1
             self.buf_horizon_id = torch.cat([self.buf_horizon_id, traj_horizon_id])
@@ -264,8 +301,10 @@ class DiffusionReplayBuffer:
             self.buf_reward[indices].to(self.device),
             self.buf_next_obs[indices].to(self.device),
             self.buf_done[indices].to(self.device).float(),
-            self.buf_obs_hist if self.buf_obs_hist is None else self.buf_obs_hist[indices].to(self.device),
-            self.buf_next_obs_hist if self.buf_next_obs_hist is None else self.buf_next_obs_hist[indices].to(self.device),
+            # NOTE: Optional new trajectory elements.
+            self.buf_obs_hist[indices].to(self.device) if self.buf_obs_hist is not None else None,
+            self.buf_goal_obs[indices].to(self.device) if self.buf_goal_obs is not None else None,
+            self.buf_next_goal_obs[indices].to(self.device) if self.buf_next_goal_obs is not None else None,
             horizon_id,
         ), indices
     
@@ -284,8 +323,10 @@ class DiffusionReplayBuffer:
         self.buf_target_action = self.buf_target_action[:, keep_idx]
         if self.buf_obs_hist is not None:
             self.buf_obs_hist = self.buf_obs_hist[keep_idx]
-        if self.buf_next_obs_hist is not None:
-            self.buf_next_obs_hist = self.buf_next_obs_hist[keep_idx]
+        if self.buf_goal_obs is not None:
+            self.buf_goal_obs = self.buf_goal_obs[keep_idx]
+        if self.buf_next_goal_obs is not None:
+            self.buf_next_goal_obs = self.buf_next_goal_obs[keep_idx]
         self.buf_horizon_id = self.buf_horizon_id_at(keep_idx)
         after = len(set(torch.unique(self.buf_id).tolist()))
 

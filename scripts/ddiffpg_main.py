@@ -79,6 +79,7 @@ def main(cfg: DictConfig):
     global_steps = 0
     agent.reset_agent()
     ret_max = float('-inf')
+    checkpoint_target: float = 5.0
 
     _, steps = agent.explore_env(env, cfg.algo.warm_up, random=True)
     agent.diffusion_buffer.update_cluster()
@@ -104,6 +105,7 @@ def main(cfg: DictConfig):
             current_lengths = torch.zeros(num_envs, dtype=torch.float32, device=cfg.device)
             traj_states = []
             obs, obs_hist = eval_env.reset()
+            obs = obs["observation"]
             if is_transformer_policy:
                 actions.clear()
                 # TODO(multi-env-horizon): a lot of this horizon and special action management code now has to be duplicated
@@ -111,12 +113,6 @@ def main(cfg: DictConfig):
                 target_horizon_lens = torch.ones(num_envs).to(cfg.device) * cfg.algo.target_horizon_len
                 horizon_start_indices = torch.arange(num_envs, device=cfg.device)
             for _ in range(max_step):  # run an episode
-                if cfg.algo.obs_norm:
-                    action = actor(normalizer.normalize(obs), obs_hist)
-                else:
-                    # add random embedding [zeros]
-                    obs = add_embedding(obs, torch.zeros(cfg.algo.embedding_dim, device=obs.device))
-                    action = actor(obs, obs_hist).detach()
                 if is_transformer_policy:
                     target_horizon_start_indices = torch.where(target_horizon_lens <= 0)[0]
                     new_horizon_indices = torch.cat(
@@ -124,6 +120,12 @@ def main(cfg: DictConfig):
                     ).unique()
                     if len(new_horizon_indices) != 0:
                         actions_bcp = deepcopy(actions)
+                        if cfg.algo.obs_norm:
+                            action = actor(normalizer.normalize(obs), obs_hist)
+                        else:
+                            # add random embedding [zeros]
+                            obs = add_embedding(obs, torch.zeros(cfg.algo.embedding_dim, device=obs.device))
+                            action = actor(obs, obs_hist).detach()
 
                         # generate actions according to prediction type (as in diffusion_policy)
                         if cfg.algo.predict_only_future_actions:
@@ -145,7 +147,15 @@ def main(cfg: DictConfig):
                     assert len(actions) != 0
                     action = actions.popleft()
                     target_horizon_lens -= 1
+                else:
+                    if cfg.algo.obs_norm:
+                        action = actor(normalizer.normalize(obs), obs_hist)
+                    else:
+                        # add random embedding [zeros]
+                        obs = add_embedding(obs, torch.zeros(cfg.algo.embedding_dim, device=obs.device))
+                        action = actor(obs, obs_hist).detach()
                 next_obs, reward, done, next_obs_hist, info = eval_env.step(action)
+                next_obs = next_obs["observation"]
                 current_returns += reward
                 current_lengths += 1
                 traj_states.append(obs[:, :2].cpu().numpy())
@@ -210,6 +220,23 @@ def main(cfg: DictConfig):
                        coverage=agent.pos_history.mat if 'antmaze' in cfg.env.name else None,
                     #    wandb_run=wandb_run,
                        )
+
+            # NOTE: Also saving the best achieved eval checkpoint.
+            if (ret_mean - checkpoint_target) > 1:
+                Q_dicts = []
+                for Q in agent.diffusion_buffer.Qs:
+                    Q_dicts.append(Q["Q"].state_dict())
+                save_model(
+                    path="models/model_best.pth",
+                    actor=actor.state_dict(),
+                    critic=Q_dicts,
+                    rms=normalizer.get_states() if cfg.algo.obs_norm else None,
+                    ret_max=f"{ret_mean}",
+                    embedding=agent.diffusion_buffer.embeddings,
+                    coverage=agent.pos_history.mat if 'antmaze' in cfg.env.name else None,
+                    # wandb_run=wandb_run,
+                )
+                checkpoint_target = ret_mean
 
             # wandb.log({'eval/return': ret_mean,
             #             'eval/episode_length': step_mean,

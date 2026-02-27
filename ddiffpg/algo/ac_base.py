@@ -1,6 +1,6 @@
 import inspect
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Tuple
 
 import torch
 from omegaconf.dictconfig import DictConfig
@@ -30,9 +30,10 @@ class ActorCriticBase:
         self.obs = None
         self.obs_hist = None
         self.obs_dim = self.env.observation_space.shape[0]
-        self.obs_hist_dim = None
+        self.obs_hist_dim: Tuple[int, int] = (0, 0)
         if self.cfg.use_obs_history:
             self.obs_hist_dim = (self.env.observation_tracker.shape[1], self.env.observation_tracker.shape[2])
+        self.goal_obs_dim = self.env.goal_observation_space.shape[0]
         self.action_dim = self.env.action_space.shape[0]
         self.max_episode_len = self.env.max_episode_length
         self.actor_lr = self.cfg.algo.actor_lr
@@ -136,7 +137,6 @@ class ActorCriticBase:
         
         self.act_lr_scheduler = None
         if act_use_lr_scheduler:
-            # using 1000 warmup steps as in diffusion_policy
             self.act_lr_scheduler = CosineWarmupSchedule(warmup_steps=self.cfg.algo.actor_lr_warmup_steps,
                                                          max_steps=self.cfg.max_step,
                                                          min_val=0.1 * self.cfg.algo.actor_lr,

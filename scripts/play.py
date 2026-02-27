@@ -120,6 +120,7 @@ def play(args):
     actor = agent.actor
     normalizer = agent.obs_rms
     obs, obs_hist = env.reset()
+    obs = obs["observation"]
     display_env.reset()
 
     if is_transformer_policy:
@@ -137,15 +138,6 @@ def play(args):
     i = 0
 
     while True:
-        if cfg.algo.obs_norm:
-            obs = normalizer.normalize(obs)
-            action = actor(obs, obs_hist)
-        else:
-            if is_multimodal_policy:
-                obs = add_embedding(
-                    obs, torch.zeros(cfg.algo.embedding_dim, device=obs.device)
-                )
-            action = actor(obs, obs_hist).detach()
         if is_transformer_policy:
             target_horizon_start_indices = torch.where(target_horizon_lens <= 0)[0]
             new_horizon_indices = torch.cat(
@@ -153,6 +145,15 @@ def play(args):
             ).unique()
             if len(new_horizon_indices) != 0:
                 actions_bcp = deepcopy(actions)
+                if cfg.algo.obs_norm:
+                    obs = normalizer.normalize(obs)
+                    action = actor(obs, obs_hist)
+                else:
+                    if is_multimodal_policy:
+                        obs = add_embedding(
+                            obs, torch.zeros(cfg.algo.embedding_dim, device=obs.device)
+                        )
+                    action = actor(obs, obs_hist).detach()
 
                 # generate actions according to prediction type (as in diffusion_policy)
                 if cfg.algo.predict_only_future_actions:
@@ -178,7 +179,18 @@ def play(args):
             assert len(actions) != 0
             action = actions.popleft()
             target_horizon_lens -= 1
+        else:
+            if cfg.algo.obs_norm:
+                obs = normalizer.normalize(obs)
+                action = actor(obs, obs_hist)
+            else:
+                if is_multimodal_policy:
+                    obs = add_embedding(
+                        obs, torch.zeros(cfg.algo.embedding_dim, device=obs.device)
+                    )
+                action = actor(obs, obs_hist).detach()
         obs, _, dones, obs_hist, _ = env.step(action)
+        obs = obs["observation"]
         # display_env.step(
         #     action[
         #         rng.integers(
@@ -212,7 +224,15 @@ def play(args):
                 Image.fromarray(img).save(play_path + "images/play_map.png")
             traj_states = []
             all_done = torch.zeros_like(all_done)
+            if is_transformer_policy:
+                target_horizon_lens = (
+                    torch.ones_like(target_horizon_lens) * cfg.algo.target_horizon_len
+                )
+                horizon_start_indices = torch.arange(cfg.num_envs, device=cfg.device)
             i = 0
+            obs, obs_hist = env.reset()
+            obs = obs["observation"]
+            display_env.reset()
             input("Continue ...")
 
 

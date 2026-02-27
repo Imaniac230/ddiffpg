@@ -45,13 +45,14 @@ class AgentTDIPO(ActorCriticBase):
                                          self.action_dim,
                                          self.cfg.num_envs,
                                          self.cfg.algo.nstep,
-                                         obs_hist_dim=self.obs_hist_dim,
+                                         self.obs_hist_dim,
+                                         self.goal_obs_dim,
                                          device=self.device)
         if 'antmaze' in self.cfg.env.name:
             self.pos_history = DensityTracker(self.cfg.env.env_kwargs, resolution=self.cfg.env.resolution)
-        self.intrinsic = IntrinsicM(self.obs_dim, 
-                                    type=self.cfg.intrinsic.type, 
-                                    env_name=self.cfg.env.name, 
+        self.intrinsic = IntrinsicM(self.obs_dim + (self.goal_obs_dim if 'Orpheus' in self.cfg.env.name else 0),
+                                    type=self.cfg.intrinsic.type,
+                                    env_name=self.cfg.env.name,
                                     normalize=self.cfg.intrinsic.normalize,
                                     pos_enc=self.cfg.intrinsic.pos_enc,
                                     L=self.cfg.intrinsic.L,
@@ -59,7 +60,7 @@ class AgentTDIPO(ActorCriticBase):
         # sequence of batched actions of shape (B, action_dim)
         self.actions = deque([], maxlen=self.cfg.algo.target_horizon_len)
 
-    def get_actions(self, obs, obs_hist=None, sample=True):
+    def get_actions(self, obs, obs_hist, sample=True):
         if self.cfg.algo.obs_norm:
             obs = self.obs_rms.normalize(obs)
 
@@ -79,7 +80,7 @@ class AgentTDIPO(ActorCriticBase):
                 raise NotImplementedError
         return actions
 
-    def get_tgt_policy_actions(self, obs, obs_hist=None, sample=True):
+    def get_tgt_policy_actions(self, obs, obs_hist, sample=True):
         actions = self.actor_target(obs, obs_hist)
     
         if sample:
@@ -99,10 +100,13 @@ class AgentTDIPO(ActorCriticBase):
         traj_next_states = torch.empty((self.cfg.num_envs, timesteps) + (*obs_dim,)).to(self.device)
         traj_dones = torch.empty((self.cfg.num_envs, timesteps)).to(self.device)
         traj_obs_hist = None
-        traj_next_obs_hist = None
-        if self.obs_hist_dim is not None:
+        if self.obs_hist_dim[0] != 0:
             traj_obs_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
-            traj_next_obs_hist = torch.empty((self.cfg.num_envs, timesteps) + self.obs_hist_dim, device=self.device)
+        traj_goal_obs = None
+        traj_next_goal_obs = None
+        if self.goal_obs_dim != 0:
+            traj_goal_obs = torch.empty((self.cfg.num_envs, timesteps) + (self.goal_obs_dim,), device=self.device)
+            traj_next_goal_obs = torch.empty((self.cfg.num_envs, timesteps) + (self.goal_obs_dim,), device=self.device)
 
         # initialize all steps in an environment according to its index and number of timesteps (assuming worst case
         # of a new horizon at each step) to avoid merging consecutive horizons with the same ids
@@ -118,7 +122,7 @@ class AgentTDIPO(ActorCriticBase):
         obs_hist = self.obs_hist
         for i in range(timesteps):
             if self.cfg.algo.obs_norm:
-                self.obs_rms.update(obs)
+                self.obs_rms.update(obs['observation'])
             if random:
                 #NOTE: Using the built-in env action space sampler instead of a customized function here.
                 action = torch.tensor(env.env.action_space.sample(), device=self.cfg.device)
@@ -127,9 +131,9 @@ class AgentTDIPO(ActorCriticBase):
                 new_horizon_indices = torch.cat([target_horizon_start_indices, horizon_start_indices]).unique()
                 if len(new_horizon_indices) != 0:
                     actions_bcp = deepcopy(self.actions)
+                    actions = self.get_actions(obs['observation'], obs_hist, sample=True)
 
                     # generate actions according to prediction type (as in diffusion_policy)
-                    actions = self.get_actions(obs, obs_hist, sample=True)
                     if self.cfg.algo.predict_only_future_actions:
                         if len(target_horizon_start_indices) != 0:
                             assert torch.all(horizon_start_indices == target_horizon_start_indices)
@@ -160,7 +164,7 @@ class AgentTDIPO(ActorCriticBase):
 
             # to draw exploration density
             if 'antmaze' in self.cfg.env.name:
-                self.pos_history.update_mat(obs[:, :2].cpu())
+                self.pos_history.update_mat(obs['observation'][:, :2].cpu())
 
             # NOTE: If an env episode finishes now, we start a new horizon in the next step.
             terminated_or_truncated = deepcopy(done)
@@ -171,15 +175,17 @@ class AgentTDIPO(ActorCriticBase):
             if 'success' in info.keys():
                 traj_info['success'] = info['success']
 
-            traj_states[:, i] = obs
+            traj_states[:, i] = obs['observation']
             traj_actions[:, i] = action
             traj_dones[:, i] = done
             traj_rewards[:, i] = reward
-            traj_next_states[:, i] = next_obs
+            traj_next_states[:, i] = next_obs['observation']
             if traj_obs_hist is not None and obs_hist is not None:
                 traj_obs_hist[:, i] = obs_hist
-            if traj_next_obs_hist is not None and next_obs_hist is not None:
-                traj_next_obs_hist[:, i] = next_obs_hist
+            if traj_goal_obs is not None:
+                traj_goal_obs[:, i] = obs['achieved_goal']
+            if traj_next_goal_obs is not None:
+                traj_next_goal_obs[:, i] = next_obs['achieved_goal']
 
             if len(horizon_start_indices) != 0:
                 traj_horizon_ids[horizon_start_indices, i:] = 1 + traj_horizon_ids[horizon_start_indices, i].view(-1, 1)
@@ -198,7 +204,7 @@ class AgentTDIPO(ActorCriticBase):
 
         traj_rewards = self.cfg.algo.reward_scale * traj_rewards.reshape(self.cfg.num_envs, timesteps, 1)
         traj_dones = traj_dones.reshape(self.cfg.num_envs, timesteps, 1)
-        data = self.n_step_buffer.add_to_buffer(traj_states, traj_actions, traj_rewards, traj_next_states, traj_dones, traj_obs_hist, traj_next_obs_hist, traj_horizon_ids)
+        data = self.n_step_buffer.add_to_buffer(traj_states, traj_actions, traj_rewards, traj_next_states, traj_dones, traj_obs_hist, traj_goal_obs, traj_next_goal_obs, traj_horizon_ids)
 
         return data, timesteps * self.cfg.num_envs
 
@@ -212,25 +218,28 @@ class AgentTDIPO(ActorCriticBase):
         reward_intrinsic_list = list()
         mean_action_list = list()
         for i in range(self.cfg.algo.update_times):
-            obs, action, target_action, reward, next_obs, done, obs_hist, next_obs_hist, horizon_ids = memory.sample_batch(self.cfg.algo.batch_size, horizon=True)
+            obs, action, target_action, reward, next_obs, done, obs_hist, goal_obs, next_goal_obs, horizon_ids = memory.sample_batch(self.cfg.algo.batch_size, horizon=True)
             # intrinsic reward
-            reward_intrinsic = self.intrinsic.compute_reward(obs, next_obs)
+            obs_intrinsic = self.intrinsic.join_obs(obs, goal_obs)
+            next_obs_intrinsic = self.intrinsic.join_obs(next_obs, next_goal_obs)
+            reward_intrinsic = self.intrinsic.compute_reward(obs_intrinsic, next_obs_intrinsic)
             reward = reward + reward_intrinsic
             reward_intrinsic_list.append(reward_intrinsic.mean().item())
 
             if self.cfg.algo.obs_norm:
                 obs = self.obs_rms.normalize(obs)
                 next_obs = self.obs_rms.normalize(next_obs)
-            
+
+            next_obs_hist = torch.cat([obs_hist[:, 1:], next_obs[:, None, :]], dim=1)
             critic_loss, critic_grad_norm = self.update_critic(obs, action, reward, next_obs, done, next_obs_hist, horizon_ids)
             critic_loss_list.append(critic_loss)
             critic_grad_list.append(critic_grad_norm)
             
             # update RND
             if self.cfg.intrinsic.type == 'rnd':
-                dynamic_loss, dynamic_grad_norm = self.intrinsic.update(obs)
+                dynamic_loss, dynamic_grad_norm = self.intrinsic.update(obs_intrinsic)
             elif self.cfg.intrinsic.type == 'noveld':
-                dynamic_loss, dynamic_grad_norm = self.intrinsic.update(torch.cat([obs, next_obs]))
+                dynamic_loss, dynamic_grad_norm = self.intrinsic.update(torch.cat([obs_intrinsic, next_obs_intrinsic]))
             else:
                 raise NotImplementedError
             dynamic_loss_list.append(dynamic_loss)
@@ -339,7 +348,7 @@ class AgentTDIPO(ActorCriticBase):
         grad_norm = self.optimizer_update(self.critic_optimizer, critic_loss)
         return critic_loss.item(), grad_norm.item()
     
-    def update_actor(self, obs, target_action, obs_hist=None):
+    def update_actor(self, obs, target_action, obs_hist):
         actor_loss = self.actor.get_loss(obs, target_action, obs_hist)
         grad_norm = self.optimizer_update(self.actor_optimizer, actor_loss)
         return actor_loss.item(), grad_norm.item()
