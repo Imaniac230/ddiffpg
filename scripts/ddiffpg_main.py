@@ -29,6 +29,7 @@ from ddiffpg.wrappers.pybullet_wrapper import PybulletEnvWrapper
 from ddiffpg.utils.common import Tracker, preprocess_cfg
 from ddiffpg.utils.plot_util import plot_cluster, plot_traj, plot_hierarchy
 from ddiffpg.utils.torch_util import add_embedding
+from ddiffpg.utils.stats import visualize
 
 
 @hydra.main(config_path=ddiffpg.LIB_PATH.joinpath('cfg').as_posix(), config_name="default")
@@ -251,6 +252,7 @@ def main(cfg: DictConfig):
                 f.write("\n")
             eval_info = {k: f"{v:.4f}" if isinstance(v, float) else v for k, v in eval_info.items()}
             logger.info(f'{eval_info}')
+            visualize(stats_file)
         
         _, steps = agent.explore_env(
             env,
@@ -277,6 +279,7 @@ def main(cfg: DictConfig):
         if global_steps > cfg.max_step:
             break
 
+    visualize(stats_file)
     total_time = time.time() - start_time
     with open(time_file, "a") as f:
         f.write(f"train end: {datetime.datetime.now():%Y-%m-%d %H:%M:%S}\n")
