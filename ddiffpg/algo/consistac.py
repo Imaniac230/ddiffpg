@@ -12,7 +12,7 @@ from ddiffpg.replay.nstep_replay import NStepReplay
 from ddiffpg.utils.noise import add_mixed_normal_noise
 from ddiffpg.utils.noise import add_normal_noise
 from ddiffpg.utils.torch_util import soft_update
-from ddiffpg.utils.common import handle_timeout, DensityTracker
+from ddiffpg.utils.common import handle_timeout, DensityTracker, GoalTracker
 from ddiffpg.utils.distl_util import projection
 from ddiffpg.utils.intrinsic import IntrinsicM
 from ddiffpg.models.baseline_helpers import EMA, kerras_boundaries
@@ -159,6 +159,9 @@ class AgentConsistAC(ActorCriticBase):
         
         if 'antmaze' in self.cfg.env.name:
             self.pos_history = DensityTracker(self.cfg.env.env_kwargs, resolution=self.cfg.env.resolution)
+        if 'Orpheus' in self.cfg.env.name:
+            self.goal_tracker = GoalTracker(limits=(self.cfg.env.goal_max_linear, self.cfg.env.goal_max_angular),
+                                            resolution=self.cfg.env.goal_coverage_resolution)
         self.intrinsic = IntrinsicM(self.obs_dim + (self.goal_obs_dim if 'Orpheus' in self.cfg.env.name else 0),
                                     type=self.cfg.intrinsic.type,
                                     env_name=self.cfg.env.name,
@@ -239,9 +242,16 @@ class AgentConsistAC(ActorCriticBase):
             # to draw exploration density
             if 'antmaze' in self.cfg.env.name:
                 self.pos_history.update_mat(obs['observation'][:, :2].cpu())
+            if 'Orpheus' in self.cfg.env.name:
+                self.goal_tracker.update_exploration_mat(obs['achieved_goal'].cpu().numpy())
 
             if self.cfg.algo.handle_timeout:
                 done = handle_timeout(done, info)
+
+            if 'success' in info.keys():
+                # to draw successful goal density
+                if 'Orpheus' in self.cfg.env.name:
+                    self.goal_tracker.update_coverage_mat(obs['desired_goal'][info['success']].cpu().numpy())
 
             traj_obs[:, i] = obs['observation']
             traj_actions[:, i] = action
@@ -345,6 +355,8 @@ class AgentConsistAC(ActorCriticBase):
         }
         if 'antmaze' in self.cfg.env.name:
             log_info["train/state_coverage"] = self.pos_history.get_density()
+        if 'Orpheus' in self.cfg.env.name:
+            log_info["train/goal_coverage"] = self.goal_tracker.get_coverage_density()
         return log_info
 
     def update_critic(self, obs, action, reward, next_obs, done, next_obs_hist=None):

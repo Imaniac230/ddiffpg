@@ -387,3 +387,86 @@ class ObservationTracker:
         for i in range(self._num_envs):
             if (len(indices) == 0) or i in indices:
                 self._observation_history[i].append(obs[i, :])
+
+
+class GoalTracker:
+    def __init__(self, limits, resolution):
+        assert len(limits) == len(resolution)
+        self.lim_xy = np.array(limits)
+        self.res_xy = np.array(resolution)
+        assert (self.res_xy % 2 != 0).all(), "Resolution does not account for the zero axis."
+        self.scale_xy = 2 * self.lim_xy / (self.res_xy - 1)
+        self.center_xy = self.res_xy // 2
+        self.exp_mat = torch.zeros((self.res_xy[1], self.res_xy[0]))
+        self.cov_mat = torch.zeros((self.res_xy[1], self.res_xy[0]))
+        self.num_entries = (self.exp_mat == 0).sum()
+    
+    @property
+    def exploration_mat(self):
+        return self.exp_mat
+    
+    @property
+    def coverage_mat(self):
+        return self.cov_mat
+    
+    def idx_to_goal_xy(self, idx_x: int, idx_y: int):
+        x, y = idx_y, idx_x
+        x = self.exp_mat.shape[1] - 1 - x
+        return self.scale_xy * (self.center_xy - np.array([x, y]))
+    
+    def idx_to_goal_x(self, idx_x: int):
+        gx, _ = self.idx_to_goal_xy(idx_x, idx_x)
+        return gx
+    
+    def idx_to_goal_y(self, idx_y: int):
+        _, gy = self.idx_to_goal_xy(idx_y, idx_y)
+        return gy
+
+    def goals_to_idx(self, goals: np.ndarray):
+        goals = goals.clip(-self.lim_xy, self.lim_xy)
+        xy = (self.center_xy - (goals / self.scale_xy)).round().astype(np.int64)
+        if len(goals.shape) > 1:
+            xy[:, 0] = self.exp_mat.shape[1] - 1 - xy[:, 0]
+            return xy[:, 1], xy[:, 0]
+        xy[0] = self.exp_mat.shape[1] - 1 - xy[0]
+        return xy[1], xy[0]
+
+    def update_exploration_mat(self, goals: np.ndarray, value=None):
+        self._update_mat(self.exp_mat, goals, value)
+    
+    def update_coverage_mat(self, goals: np.ndarray, value=None):
+        self._update_mat(self.cov_mat, goals, value)
+        
+    def _update_mat(self, mat: torch.Tensor, goals: np.ndarray, value=None):
+        idx = self.goals_to_idx(goals)
+        if value is not None:
+            assert value.shape[0] == goals.shape[0]
+            mat[idx] = value
+        else:
+            mat[idx] += 1
+
+    def plot_heatmap(self, in_mat: torch.Tensor, vmax: float = 100):
+        fig, ax = plt.subplots()
+        mat = deepcopy(in_mat)
+        with sns.axes_style("white"):
+            ax = sns.heatmap(mat, vmax=vmax, square=True, cmap="Reds", linewidths=0, rasterized=True)
+            xticks = np.arange(mat.shape[1], step=20)
+            yticks = np.arange(mat.shape[0], step=20)
+            ax.set_xticks(ticks=xticks, labels=[round(self.idx_to_goal_x(idx), ndigits=1) for idx in xticks])
+            ax.set_yticks(ticks=yticks, labels=[round(self.idx_to_goal_y(idx), ndigits=1) for idx in yticks])
+            ax.set_xlabel(r"$v_{X}$ [$\frac{\mathrm{m}}{\mathrm{s}}$]")
+            ax.set_ylabel(r"$\omega_{Z}$ [$\frac{\mathrm{rad}}{\mathrm{s}}$]")
+            fig.tight_layout()
+            fig.canvas.draw()  # Draw the canvas, cache the renderer
+            # image_flat = np.frombuffer(fig.canvas.tostring_rgb(), dtype='uint8')  # (H * W * 3,)
+            image_flat = np.asarray(fig.canvas.renderer.buffer_rgba())[:,:,:3]  # (H * W * 3,)
+            # reversed converts (W, H) from get_width_height to (H, W)
+            image = image_flat.reshape(*reversed(fig.canvas.get_width_height()), 3)
+            plt.close()
+        return image
+
+    def get_exploration_density(self):
+        return (self.exp_mat > 0).sum() / self.num_entries
+    
+    def get_coverage_density(self):
+        return (self.cov_mat > 0).sum() / self.num_entries

@@ -133,3 +133,22 @@ def plot_traj(kwargs, points):
     plt.close()
     return image
 
+def plot_goals(desired, achieved):
+    fig, ax = plt.subplots()
+    # draw points
+    ax.scatter(achieved[:, 0], achieved[:, 1], s=0.1, color=colors[0])
+    # draw start and goal positions
+    ax.plot(0, 0, 'ro', label='start')
+    ax.plot(desired[:, 0], desired[:, 1], 'bo', label='goal')
+    # annotate axes
+    ax.set_xlabel(r"$v_{X}$ [$\frac{\mathrm{m}}{\mathrm{s}}$]")
+    ax.set_ylabel(r"$\omega_{Z}$ [$\frac{\mathrm{rad}}{\mathrm{s}}$]")
+    ax.legend()
+    fig.tight_layout()
+    fig.canvas.draw()  # Draw the canvas, cache the renderer
+    # image_flat = np.frombuffer(fig.canvas.tostring_rgb(), dtype='uint8')  # (H * W * 3,)
+    image_flat = np.asarray(fig.canvas.renderer.buffer_rgba())[:,:,:3]  # (H * W * 3,)
+    # reversed converts (W, H) from get_width_height to (H, W)
+    image = image_flat.reshape(*reversed(fig.canvas.get_width_height()), 3)
+    plt.close()
+    return image
