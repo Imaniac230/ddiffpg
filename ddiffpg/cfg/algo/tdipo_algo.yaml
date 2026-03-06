@@ -28,6 +28,7 @@ noise:
   lin_decay_iters: 10000
   std_max: 0.6
   std_min: 0.05
+  shuffle_std: False
   tgt_pol_std: 0.8
   tgt_pol_noise_bound: 0.2
 

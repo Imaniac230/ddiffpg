@@ -189,6 +189,7 @@ class AgentConsistAC(ActorCriticBase):
                 actions = add_mixed_normal_noise(actions,
                                                  std_min=self.cfg.algo.noise.std_min,
                                                  std_max=self.cfg.algo.noise.std_max,
+                                                 shuffle_std=self.cfg.algo.noise.shuffle_std,
                                                  out_bounds=[-1., 1.])
             else:
                 raise NotImplementedError

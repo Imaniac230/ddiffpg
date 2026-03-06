@@ -27,8 +27,10 @@ def add_normal_noise(x, std, noise_bounds=None, out_bounds=None):
     return out
 
 
-def add_mixed_normal_noise(x, std_max, std_min, noise_bounds=None, out_bounds=None):
+def add_mixed_normal_noise(x, std_max, std_min, noise_bounds=None, out_bounds=None, shuffle_std: bool = False):
     std_seq = torch.linspace(std_min, std_max, x.shape[0]).to(x.device)
+    if shuffle_std:
+        std_seq = std_seq[torch.randperm(len(std_seq))]
     for _ in range(len(x.shape) - 1):
         std_seq = std_seq.unsqueeze(-1)
     std_seq = std_seq.expand(x.shape)
