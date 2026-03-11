@@ -15,6 +15,7 @@ from ddiffpg.utils.model_util import load_model
 from ddiffpg.utils.common import set_random_seed, preprocess_cfg, load_class_from_path
 from ddiffpg.wrappers.d4rl_wrapper import D4RLEnvWrapper
 from ddiffpg.wrappers.pybullet_wrapper import PybulletEnvWrapper
+from ddiffpg.wrappers.mujoco_wrapper import MujocoEnvWrapper
 from ddiffpg.utils.torch_util import add_embedding
 
 
@@ -76,7 +77,7 @@ def play(args):
             True,
             cfg.device,
         )
-    else:
+    elif "Panda" in cfg.env.name:
         env = PybulletEnvWrapper(
             gymnasium.make_vec(
                 cfg.env.name,
@@ -93,6 +94,31 @@ def play(args):
             gymnasium.make_vec(
                 cfg.env.name,
                 control_type="joints",
+                num_envs=cfg.eval_num_envs,
+                render_mode="rgb_array"
+                if cfg.eval_num_envs > rendering_limit
+                else "human",
+            ),
+            cfg.observation_history_len,
+            cfg.use_obs_history,
+            True,
+            cfg.device,
+        )
+    else:
+        env = MujocoEnvWrapper(
+            gymnasium.make_vec(
+                cfg.env.name,
+                num_envs=cfg.num_envs,
+                render_mode="rgb_array" if cfg.num_envs > rendering_limit else "human",
+            ),
+            cfg.observation_history_len,
+            cfg.use_obs_history,
+            True,
+            cfg.device,
+        )
+        display_env = MujocoEnvWrapper(
+            gymnasium.make_vec(
+                cfg.env.name,
                 num_envs=cfg.eval_num_envs,
                 render_mode="rgb_array"
                 if cfg.eval_num_envs > rendering_limit

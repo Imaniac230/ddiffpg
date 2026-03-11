@@ -22,8 +22,10 @@ class IntrinsicM:
                 input_dims = 2
             elif 'antmaze' in self.env_name: # encode ant 2d pos
                 input_dims = 2
-            else:  # encode end effector 3d pos
+            elif 'Panda' in self.env_name:  # encode end effector 3d pos
                 input_dims = 3
+            else: # encode only body z pos for general mujoco env
+                input_dims = 1
             self.embedder, output_dims = get_embedder(self.L, input_dims=input_dims, include_input=self.include_input)
             assert output_dims == (input_dims * 2 * L + (input_dims if self.include_input else 0))
             self.rnd_model = RNDModel(self.obs_dim - input_dims + output_dims).to(self.device)
@@ -94,9 +96,11 @@ class IntrinsicM:
         if 'antmaze' in self.env_name: # encode ant 2d pos
             pos = self.embedder(obs[:, :2])
             return torch.cat([pos, obs[:, 2:]], dim=1)
-        # encode end effector 3d pos
-        pos = self.embedder(obs[:, :3])
-        return torch.cat([pos, obs[:, 3:]], dim=1)
+        if 'Panda' in self.env_name: # encode end effector 3d pos
+            pos = self.embedder(obs[:, :3])
+            return torch.cat([pos, obs[:, 3:]], dim=1)
+        pos = self.embedder(obs[:, :1]) # encode only body z pos for general mujoco env
+        return torch.cat([pos, obs[:, 1:]], dim=1)
     
     def join_obs(self, obs, goal_obs=None):
         if goal_obs is None:

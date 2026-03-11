@@ -71,9 +71,9 @@ MAZE_v1 = [[1, 1, 1, 1, 1],
 MAZE_v2 = [[1, 1, 1, 1, 1, 1, 1],
             [1, 0, 1, 1, 1, 0, 1],
             [1, 0, 1, 1, 1, 0, 1],
-            [1, 0, 0, R, 0, G, 1],
+            [1, G, 0, R, 0, G, 1],
             [1, 0, 1, 1, 1, 0, 1],
-            [1, G, 1, 1, 1, 0, 1],
+            [1, 0, 1, 1, 1, 0, 1],
             [1, 1, 1, 1, 1, 1, 1]]
 
 MAZE_v2_hard = [[1, 1, 1, 1, 1, 1, 1, 1, 1],
@@ -293,7 +293,7 @@ class MazeEnv(gym.Env):
     if self._maze_map == MAZE_v1:
         worldbody[3].attrib['pos'] = "-8 0 0"
     elif self._maze_map == MAZE_v2:
-        worldbody[3].attrib['pos'] = "-8 8 0"
+        worldbody[3].attrib['pos'] = "-8 0 0"
         worldbody[4].attrib['pos'] = "8 0 0"
         # worldbody[5].attrib['pos'] = "-8 8 0"
         # worldbody[6].attrib['pos'] = "0 -8 0"
@@ -374,7 +374,7 @@ class MazeEnv(gym.Env):
     if self._maze_map == MAZE_v1:
         return (-8, 0)
     elif self._maze_map == MAZE_v2:
-        return [(-8, 8), (8, 0)] # , (0, 8), (0, -8)]
+        return [(-8, 0), (8, 0)] # , (0, 8), (0, -8)]
     elif self._maze_map == MAZE_v2_hard:
         return [(-12, 0), (12, 0), (0, 12), (0, -12)]
     elif self._maze_map in [MAZE_v3, MAZE_v3_1, MAZE_v3_2, MAZE_v3_3]:
