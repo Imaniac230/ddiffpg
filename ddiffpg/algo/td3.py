@@ -198,14 +198,16 @@ class AgentTD3(ActorCriticBase):
             dynamic_loss_list.append(dynamic_loss)
             dynamic_grad_list.append(dynamic_grad_norm)
 
-            actor_loss, actor_grad_norm, mean_action = self.update_actor(obs, obs_hist)
-            actor_loss_list.append(actor_loss)
-            actor_grad_list.append(actor_grad_norm)
-            mean_action_list.append(mean_action)
+            # NOTE: Delaying the actor and target networks update properly as defined in TD3.
+            if i % self.cfg.algo.policy_freq == 0:
+                actor_loss, actor_grad_norm, mean_action = self.update_actor(obs, obs_hist)
+                actor_loss_list.append(actor_loss)
+                actor_grad_list.append(actor_grad_norm)
+                mean_action_list.append(mean_action)
 
-            soft_update(self.critic_target, self.critic, self.cfg.algo.tau)
-            if not self.cfg.algo.no_tgt_actor:
-                soft_update(self.actor_target, self.actor, self.cfg.algo.tau)
+                soft_update(self.critic_target, self.critic, self.cfg.algo.tau)
+                if not self.cfg.algo.no_tgt_actor:
+                    soft_update(self.actor_target, self.actor, self.cfg.algo.tau)
 
         log_info = {
             "train/critic_loss": np.mean(critic_loss_list),
