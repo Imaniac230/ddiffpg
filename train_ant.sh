@@ -18,7 +18,7 @@ while [[ $history != "true" ]] && [[ $history != "false" ]]; do
 done
 
 seeds=(42 1337 25519 50000 60000 448 1743 25925 70000 80000 100000 110000 90000)
-iters=(6 7 8 9 10 11 12 13)
+iters=(1 2 3 4 5 6 7 8 9 10 11 12 13)
 
 continue="f"; echo "Will train using seeds:"
 for s in "${iters[@]}"; do echo "$s: ${seeds[s-1]}"; done

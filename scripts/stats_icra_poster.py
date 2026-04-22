@@ -68,6 +68,8 @@ def to_axes(
 
 
 def should_ignore(env_path: str, algo_path: str, algo_iter: str) -> bool:
+    if "ignore" in algo_path:
+        return True
     if "bad" in algo_iter or "ignore" in algo_iter:
         return True
     ###
@@ -90,11 +92,9 @@ def should_ignore(env_path: str, algo_path: str, algo_iter: str) -> bool:
     #     return True
     # if "antmaze1" in env_path and algo_path in ["dipo"] and algo_iter in ["8", "hist_8"]:
     #     return True
-    # if algo_path in ["dipo", "td3"]:
+    # if algo_path in ["dipo", "sac"]:
     #     return True
-    # if "hist_" in algo_iter:
-    #     return True
-    # if algo_iter not in ["8", "hist_8"]:
+    # if "hist_" not in algo_iter:
     #     return True
     # if algo_iter in ["1", "2", "5", "7", "12", "13", "hist_1", "hist_2", "hist_5", "hist_7", "hist_12", "hist_13"]:
     #     return True
@@ -104,28 +104,91 @@ def should_ignore(env_path: str, algo_path: str, algo_iter: str) -> bool:
 
 
 def should_ignore_grads(env_path: str, algo_path: str, algo_iter: str) -> bool:
+    if "ignore" in algo_path:
+        return True
     if "bad" in algo_iter or "ignore" in algo_iter:
         return True
     ###
     # fmt: off
-    if "antmaze1" in env_path and algo_path in ["td3"] and algo_iter in ["hist_2", "hist_3", "hist_5", "hist_6", "hist_7", "hist_11"]:
-        return True
-    if "antmaze1" in env_path and algo_path in ["td3"] and algo_iter in ["hist_8", "hist_9"]:
-        return True
-    if "antmaze2" in env_path and algo_path in ["td3"] and algo_iter in ["hist_6", "hist_12"]:
-        return True
-    if "humanoid" in env_path and algo_path in ["td3"] and algo_iter in ["hist_4", "hist_6", "hist_7"]:
-        return True
-    if "panda_cabinet" in env_path and algo_path in ["td3"] and algo_iter in ["1", "2", "3", "5", "10"]:
-        return True
-    if "panda_cabinet" in env_path and algo_path in ["td3"] and "hist_" in algo_iter:
-        return True
-    if "panda_drawer" in env_path and algo_path in ["td3"] and algo_iter in ["hist_1", "hist_2", "hist_4", "hist_5", "hist_6", "hist_8", "hist_9", "hist_10", "hist_11", "hist_12", "hist_13"]:
-        return True
-    if "panda_drawer" in env_path and algo_path in ["td3"] and algo_iter in ["hist_7"]:
-        return True
+    # if "antmaze1" in env_path and algo_path in ["td3"] and algo_iter in ["hist_2", "hist_3", "hist_5", "hist_6", "hist_7", "hist_11"]:
+    #     return True
+    # if "antmaze1" in env_path and algo_path in ["td3"] and algo_iter in ["hist_8", "hist_9"]:
+    #     return True
+    # antmaze1 with delayed updates
+    # if "antmaze1" in env_path and algo_path in ["td3"] and algo_iter in ["hist_1", "hist_4", "hist_5", "hist_8", "hist_9", "hist_12"]:
+    #     return True
+    # if "antmaze1" in env_path and algo_path in ["td3"] and algo_iter in ["hist_2"]:
+    #     return True
+    # if "antmaze2" in env_path and algo_path in ["td3"] and algo_iter in ["hist_6", "hist_12"]:
+    #     return True
+    # antmaze2 with delayed updates
+    # if "antmaze2" in env_path and algo_path in ["td3"] and algo_iter in ["hist_3", "hist_5", "hist_6", "hist_11", "hist_12", "hist_13"]:
+    #     return True
+    # if "humanoid" in env_path and algo_path in ["td3"] and algo_iter in ["hist_4", "hist_6", "hist_7"]:
+    #     return True
+    # if "panda_cabinet" in env_path and algo_path in ["td3"] and algo_iter in ["1", "2", "3", "5", "10"]:
+    #     return True
+    # if "panda_cabinet" in env_path and algo_path in ["td3"] and "hist_" in algo_iter:
+    #     return True
+    # panda_cabinet with delayed updates
+    # if "panda_cabinet" in env_path and algo_path in ["td3"] and algo_iter in ["6"]:
+    #     return True
+    # if "panda_cabinet" in env_path and algo_path in ["td3"] and algo_iter in ["hist_1", "hist_3", "hist_4", "hist_5", "hist_6", "hist_7", "hist_8", "hist_9", "hist_10", "hist_11"]:
+    #     return True
+    # if "panda_cabinet" in env_path and algo_path in ["td3"] and algo_iter in ["hist_2", "hist_13"]:
+    #     return True
+    # if "panda_drawer" in env_path and algo_path in ["td3"] and algo_iter in ["hist_1", "hist_2", "hist_4", "hist_5", "hist_6", "hist_8", "hist_9", "hist_10", "hist_11", "hist_12", "hist_13"]:
+    #     return True
+    # if "panda_drawer" in env_path and algo_path in ["td3"] and algo_iter in ["hist_7"]:
+    #     return True
+    # panda_drawer with delayed updates
+    # if "panda_drawer" in env_path and algo_path in ["td3"] and algo_iter in ["10"]:
+    #     return True
+    # if "panda_drawer" in env_path and algo_path in ["td3"] and algo_iter in ["hist_2", "hist_3", "hist_5", "hist_10", "hist_11", "hist_12", "hist_13"]:
+    #     return True
+    # if "panda_drawer" in env_path and algo_path in ["td3"] and algo_iter in ["hist_1", "hist_4", "hist_6", "hist_9"]:
+    #     return True
     # if algo_path in ["sac", "dipo"]:
     #     return True
+    # if "panda_cabinet" in env_path and algo_path in ["td3"] and algo_iter not in ["hist_13"]:
+    #     return True
+    # fmt: on
+    ###
+    return False
+
+
+def should_ignore_data(env_path: str, algo_path: str, algo_iter: str) -> bool:
+    if "ignore" in algo_path:
+        return True
+    if "bad" in algo_iter or "ignore" in algo_iter:
+        return True
+    ###
+    # fmt: off
+    # if algo_path not in ["dipo"]:
+    #     return True
+    # best
+    # if algo_path in ["sac"] and algo_iter not in ["10", "hist_11"]:
+    #     return True
+    # if algo_path in ["td3"] and algo_iter not in ["11", "hist_12"]:
+    #     return True
+    # if algo_path in ["dipo"] and algo_iter not in ["1", "hist_9"]:
+    #     return True
+    # if algo_path in ["sac"] and algo_iter not in ["9", "10", "hist_4"]:
+    #     return True
+    # bottoms
+    # if algo_path in ["sac"] and algo_iter not in ["9", "10", "hist_2", "hist_4", "hist_6", "hist_10", "hist_13"]:
+    #     return True
+    if algo_path in ["td3"] and algo_iter not in ["2", "3", "5", "7", "8", "11", "12", "13", "hist_2", "hist_12", "hist_13"]:
+        return True
+    # if algo_path in ["dipo"] and algo_iter not in ["2", "4", "hist_6", "hist_10", "hist_11"]:
+    #     return True
+    # tops
+    if algo_path in ["sac"] and algo_iter not in ["3", "4", "6", "8", "11", "hist_1", "hist_5", "hist_7", "hist_11", "hist_12"]:
+        return True
+    # if algo_path in ["td3"]:
+    #     return True
+    if algo_path in ["dipo"] and algo_iter not in ["1", "5", "12", "hist_9"]:
+        return True
     # fmt: on
     ###
     return False
@@ -240,6 +303,112 @@ def parse_times(env_path: str):
             times[algo_path]["total_time"].append(times_xy["total_time"])
             times[algo_path]["cfg"].append(cfg)
     return times
+
+
+def collect_data(env_path: str):
+    import gym
+    import gymnasium
+    import torch
+    import ddiffpg
+    from ddiffpg.algo import alg_name_to_path
+    from ddiffpg.utils.model_util import load_model
+    from ddiffpg.utils.common import preprocess_cfg, load_class_from_path
+    from ddiffpg.wrappers.d4rl_wrapper import D4RLEnvWrapper
+    from ddiffpg.wrappers.pybullet_wrapper import PybulletEnvWrapper
+    from ddiffpg.wrappers.mujoco_wrapper import MujocoEnvWrapper
+
+    data = dict()
+    for algo_path in os.listdir(env_path):
+        if algo_path == "images":
+            continue
+        data[algo_path] = {"data": [], "cfg": []}
+        for algo_iter in os.listdir(Path(env_path, algo_path)):
+            if should_ignore_data(env_path, algo_path, algo_iter):
+                continue
+            config_file = Path(env_path, algo_path, algo_iter, ".hydra/config.yaml")
+            cfg = OmegaConf.load(config_file)
+            cfg = preprocess_cfg(cfg, if_ddiffpg=False, if_transformer=False)
+            cfg.artifact = (
+                Path(config_file).resolve().parent.parent.joinpath("models/model.pth")
+            )
+            cfg.num_envs = 1
+
+            if "antmaze" in cfg.env.name:
+                env = gym.make(
+                    cfg.env.name,
+                    reward_type=cfg.env.reward_type,
+                    random_init=cfg.env.random_init,
+                )
+                episode_len = env._max_episode_steps
+                cfg.env.env_kwargs = env.env.env.spec.kwargs
+                env = D4RLEnvWrapper(
+                    gym.vector.make(
+                        cfg.env.name,
+                        reward_type=cfg.env.reward_type,
+                        num_envs=cfg.num_envs,
+                        random_init=cfg.env.random_init,
+                        render_mode="rgb_array",
+                    ),
+                    episode_len,
+                    cfg.observation_history_len,
+                    cfg.use_obs_history,
+                    True,
+                    cfg.device,
+                )
+            elif "Panda" in cfg.env.name:
+                env = PybulletEnvWrapper(
+                    gymnasium.make_vec(
+                        cfg.env.name,
+                        control_type="joints",
+                        num_envs=cfg.num_envs,
+                        render_mode="rgb_array",
+                    ),
+                    cfg.observation_history_len,
+                    cfg.use_obs_history,
+                    True,
+                    cfg.device,
+                )
+            else:
+                env = MujocoEnvWrapper(
+                    gymnasium.make_vec(
+                        cfg.env.name,
+                        num_envs=cfg.num_envs,
+                        render_mode="rgb_array",
+                    ),
+                    cfg.observation_history_len,
+                    cfg.use_obs_history,
+                    True,
+                    cfg.device,
+                )
+
+            algo_name = cfg.algo.name
+            if "Agent" not in algo_name:
+                algo_name = "Agent" + algo_name
+            agent_class = load_class_from_path(algo_name, alg_name_to_path[algo_name])
+            agent = agent_class(env=env, cfg=cfg)
+            load_model(agent.actor, "actor", cfg)
+
+            actor = agent.actor
+            obs, obs_hist = env.reset()
+            obs = obs["observation"]
+
+            traj_states = []
+            traj_states.append(
+                obs[0, obs_data_range[0] : obs_data_range[1]].cpu().numpy()
+            )
+            dones = torch.zeros(cfg.num_envs, device=obs.device)
+            while not dones:
+                action = actor(obs, obs_hist).detach()
+                obs, _, dones, obs_hist, _ = env.step(action)
+                obs = obs["observation"]
+                # traj_states.append(action.cpu().numpy()[0])
+                if not dones:
+                    traj_states.append(
+                        obs[0, obs_data_range[0] : obs_data_range[1]].cpu().numpy()
+                    )
+            data[algo_path]["data"].append(np.stack(traj_states))
+            data[algo_path]["cfg"].append(cfg)
+    return data
 
 
 def single_env_plots(args):
@@ -511,28 +680,30 @@ def multi_env_plots(args):
                 ret_maxes[env_names.index(env_name)],
             )
 
-            print(f"\t{env_name}: {algo_name}")
-            print(f"eval  -> x:   {xe.shape}, y:   {ye_mean.shape}, seeds: {len(ye)}")
-            print(
-                f"eval  -> x_h: {xe_h.shape}, y_h: {ye_h_mean.shape}, seeds: {len(ye_h)}"
-            )
+            if env_name and algo_name:
+                print(f"\t{env_name}: {algo_name}")
+                print(
+                    f"eval  -> x:   {xe.shape}, y:   {ye_mean.shape}, seeds: {len(ye)}"
+                )
+                print(
+                    f"eval  -> x_h: {xe_h.shape}, y_h: {ye_h_mean.shape}, seeds: {len(ye_h)}"
+                )
 
             label_h_asterisk = (
                 "*"
                 if algo_name == "TD3"
                 and env_name
-                in [
-                    "antmaze-v1",
-                    "antmaze-v2",
-                    "PandaCabinet",
-                    "PandaDrawerMulti",
-                    "Humanoid-v4",
-                ]
+                in ["antmaze-v1", "antmaze-v2", "PandaCabinet", "PandaDrawerMulti"]
                 else ""
             )
             label_asterisk = (
-                "*" if algo_name == "TD3" and env_name in ["PandaCabinet"] else ""
+                "*"
+                if algo_name == "TD3"
+                and env_name in ["PandaCabinet", "PandaDrawerMulti"]
+                else ""
             )
+
+            ignore_color = "grey"
 
             # prepare figure subplots for available data
             color = colors[algo_names.index(algo_name)]
@@ -542,7 +713,7 @@ def multi_env_plots(args):
                     ye_mean,
                     label=algo_name + net_name["nh"] + label_asterisk,
                     linestyle="--",
-                    color=color["nh"],
+                    color=color["nh"] if "ignore" not in _algo_path else ignore_color,
                     linewidth=linewidth,
                 )
                 ste = (ye_std / np.sqrt(len(ye))) * 1.96
@@ -550,7 +721,7 @@ def multi_env_plots(args):
                     xe,
                     ye_mean - ye_std,
                     ye_mean + ye_std,
-                    color=color["nh"],
+                    color=color["nh"] if "ignore" not in _algo_path else ignore_color,
                     alpha=alpha,
                 )
                 if axins[env_names.index(env_name)] is not None:
@@ -558,14 +729,18 @@ def multi_env_plots(args):
                         xe,
                         ye_mean,
                         linestyle="--",
-                        color=color["nh"],
+                        color=color["nh"]
+                        if "ignore" not in _algo_path
+                        else ignore_color,
                         linewidth=linewidth,
                     )
                     axins[env_names.index(env_name)].fill_between(
                         xe,
                         ye_mean - ye_std,
                         ye_mean + ye_std,
-                        color=color["nh"],
+                        color=color["nh"]
+                        if "ignore" not in _algo_path
+                        else ignore_color,
                         alpha=alpha,
                     )
             if (len(xe_h) != 0) and (len(ye_h_mean) != 0) and (len(ye_h_std) != 0):
@@ -574,7 +749,7 @@ def multi_env_plots(args):
                     ye_h_mean,
                     label=algo_name + net_name["h"] + label_h_asterisk,
                     linestyle="-",
-                    color=color["h"],
+                    color=color["h"] if "ignore" not in _algo_path else ignore_color,
                     linewidth=linewidth,
                 )
                 ste = (ye_h_std / np.sqrt(len(ye_h))) * 1.96
@@ -582,7 +757,7 @@ def multi_env_plots(args):
                     xe_h,
                     ye_h_mean - ye_h_std,
                     ye_h_mean + ye_h_std,
-                    color=color["h"],
+                    color=color["h"] if "ignore" not in _algo_path else ignore_color,
                     alpha=alpha,
                 )
                 if axins[env_names.index(env_name)] is not None:
@@ -590,23 +765,28 @@ def multi_env_plots(args):
                         xe_h,
                         ye_h_mean,
                         linestyle="-",
-                        color=color["h"],
+                        color=color["h"]
+                        if "ignore" not in _algo_path
+                        else ignore_color,
                         linewidth=linewidth,
                     )
                     axins[env_names.index(env_name)].fill_between(
                         xe_h,
                         ye_h_mean - ye_h_std,
                         ye_h_mean + ye_h_std,
-                        color=color["h"],
+                        color=color["h"]
+                        if "ignore" not in _algo_path
+                        else ignore_color,
                         alpha=alpha,
                     )
-            ax[env_axes[env_names.index(env_name)]].set_title(
-                f"{env_name} {reward_types[env_names.index(env_name)]}",
-                fontsize=fontsize,
-            )
+            if env_name:
+                ax[env_axes[env_names.index(env_name)]].set_title(
+                    f"{env_name} {reward_types[env_names.index(env_name)]}",
+                    fontsize=fontsize,
+                )
 
     fig.suptitle(
-        f"Evaluation Returns (13 random seed sets per batch of {num_envs} vectorized environments)",
+        rf"Evaluation Returns ($\mu\pm{std_scale}\sigma$ from 13 random seed sets with batches of {num_envs} vectorized environments)",
         fontsize=fontsize,
     )
     for x in ax.flat:
@@ -900,6 +1080,98 @@ def single_env_time_plots(args):
         plt.close()
 
 
+def single_env_data_plots(args):
+    Path(args.env_path, "images").mkdir(parents=True, exist_ok=True)
+    # fig = plt.figure(figsize=(22, 22))
+    fig = plt.figure()
+    ax = fig.add_subplot(projection="3d")
+    # ax.view_init(elev=20, azim=-126, roll=0)
+    ax.view_init(elev=23, azim=152, roll=0)
+    # ax.view_init(elev=90, azim=-90, roll=0)
+    for _algo_path, d in collect_data(args.env_path).items():
+        data, data_h = [], []
+        env_name: str = ""
+        algo_name: str = ""
+        seed, seed_h = [], []
+        for idx, cfg in enumerate(d["cfg"]):
+            env_name = cfg.env.name
+            algo_name = cfg.algo.name
+            if cfg.use_obs_history:
+                # data_h.append(np.array(d["data"][idx]))
+                # seed_h.append(cfg.seed)
+                if not data_h:
+                    data_h.append(np.array(d["data"][idx]))
+                    seed_h.append(cfg.seed)
+                if data_h and len(d["data"][idx]) < len(data_h[0]):
+                    data_h[0] = np.array(d["data"][idx])
+                    seed_h[0] = cfg.seed
+            else:
+                # data.append(np.array(d["data"][idx]))
+                # seed.append(cfg.seed)
+                if not data:
+                    data.append(np.array(d["data"][idx]))
+                    seed.append(cfg.seed)
+                if data and len(d["data"][idx]) < len(data[0]):
+                    data[0] = np.array(d["data"][idx])
+                    seed[0] = cfg.seed
+        # data = data[0:1]
+        # data_h = data_h[0:1]
+
+        if algo_name:
+            print(f"\t{algo_name}")
+            print(f"play -> data:   {[d.shape for d in data]}, seeds: {len(data)}")
+            print(f"play -> data_h: {[d.shape for d in data_h]}, seeds: {len(data_h)}")
+
+        # prepare figure subplots for available data
+        color = colors[algo_names.index(algo_name)]
+        for i, _ in enumerate(data):
+            ax.plot(
+                # range(len(data[i][:, 0])),
+                data[i][:, 0],
+                data[i][:, 1],
+                data[i][:, 2],
+                label=algo_name + net_name["nh"],
+                linestyle="--",
+                color=color["nh"],
+                linewidth=linewidth,
+            )
+        for i, _ in enumerate(data_h):
+            ax.plot(
+                # range(len(data_h[i][:, 0])),
+                data_h[i][:, 0],
+                data_h[i][:, 1],
+                data_h[i][:, 2],
+                label=algo_name + net_name["h"],
+                linestyle="-",
+                color=color["h"],
+                linewidth=linewidth,
+            )
+        ax.set_title(f"{env_name}: End-Effector Position", fontsize=fontsize)
+
+    # if not args.split:
+    leg = ax.legend(borderpad=0.05, labelspacing=0.2, fontsize=fontsize * 0.75)
+    for leg_line in leg.get_lines():
+        leg_line.set_linewidth(linewidth * 1.25)
+    ax.grid(True, which="both", axis="both")
+    ax.minorticks_on()
+    ax.tick_params(axis="x", labelsize=fontsize)
+    ax.tick_params(axis="y", labelsize=fontsize)
+    ax.tick_params(axis="z", labelsize=fontsize)
+    ax.set_ylabel("Y [m]", fontsize=fontsize)
+    ax.set_xlabel("X [m]", fontsize=fontsize)
+    ax.set_zlabel("Z [m]", fontsize=fontsize)
+
+    # save the figure to file
+    figure_file = Path(args.env_path, "images", f"play_data.{file_format}")
+    plt.tight_layout()
+    fig.savefig(
+        figure_file.as_posix(), format=file_format, bbox_inches="tight", pad_inches=0.25
+    )
+    logger.info(f"saved to: {figure_file}")
+    if not args.show:
+        plt.close()
+
+
 if __name__ == "__main__":
     import argparse
 
@@ -983,13 +1255,17 @@ if __name__ == "__main__":
     reward_detail_chunk = [(), (), (), (), (0.59, 0.82), (0.65, 0.87)]
     axin_heights = ["", "", "", "", "49%", "40%"]
 
+    obs_data_range: Tuple[int, int] = (0, 3)
+    # obs_data_range: Tuple[int, int] = (0, 1)
+
     if args.env_path:
         if args.grads:
             single_env_grad_plots(args)
         elif args.times:
             single_env_time_plots(args)
         else:
-            single_env_plots(args)
+            # single_env_plots(args)
+            single_env_data_plots(args)
     else:
         multi_env_plots(args)
     if args.show:
