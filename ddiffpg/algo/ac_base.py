@@ -142,8 +142,8 @@ class ActorCriticBase:
                                                          min_val=0.1 * self.cfg.algo.actor_lr,
                                                          max_val=self.cfg.algo.actor_lr)
 
-    def reset_agent(self):
-        self.obs, self.obs_hist = self.env.reset()
+    def reset_agent(self, seed=None):
+        self.obs, self.obs_hist = self.env.reset(seed=seed)
 
     def update_tracker(self, reward, done):
         self.current_returns += reward

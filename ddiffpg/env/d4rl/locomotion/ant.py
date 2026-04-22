@@ -195,7 +195,7 @@ class AntMazeEnv(maze_env.MazeEnv, GoalReachingAntEnv, offline_env.OfflineEnv):
     self.set_target()
     self.v2_resets = v2_resets
           
-  def reset(self):
+  def reset(self, seed=None):
     if self.v2_resets:
       """
       The target goal for evaluation in antmazes is randomized.
@@ -211,7 +211,7 @@ class AntMazeEnv(maze_env.MazeEnv, GoalReachingAntEnv, offline_env.OfflineEnv):
       over 100-200 episodes will give a valid estimate of an algorithm's performance.
       """      
       self.set_target()
-    return super().reset()
+    return super().reset(seed=seed)
     
   def set_target(self, target_location=None):
     return self.set_target_goal(target_location)

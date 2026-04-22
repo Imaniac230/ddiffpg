@@ -30,8 +30,8 @@ class PybulletEnvWrapper:
         )
         self.device = torch.device(device)
 
-    def reset(self):
-        ob, info = self.env.reset()
+    def reset(self, seed=None):
+        ob, info = self.env.reset(seed=seed)
         ob_hist = self.observation_tracker.reset(ob["observation"])
         return self.cast(ob), self.cast(ob_hist) if self.use_history else None
 

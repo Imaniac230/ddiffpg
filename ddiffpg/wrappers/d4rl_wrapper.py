@@ -32,8 +32,8 @@ class D4RLEnvWrapper:
         )
         self.device = torch.device(device)
 
-    def reset(self):
-        ob = self.env.reset()
+    def reset(self, seed=None):
+        ob = self.env.reset(seed=seed)
         ob_hist = self.observation_tracker.reset(ob)
         # TODO(goal-aware-antmaze): integrate the actual goal obs from env
         ob = {

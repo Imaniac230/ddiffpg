@@ -82,6 +82,7 @@ def set_random_seed(seed=None):
     np.random.seed(seed)
     torch.manual_seed(seed)
     random.seed(seed)
+    torch.cuda.manual_seed_all(seed)
     logger.info(f'Setting random seed to:{seed}')
     return seed
 
