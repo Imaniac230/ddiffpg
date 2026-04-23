@@ -247,6 +247,10 @@ class Diffusion(nn.Module):
             return params
         return self.parameters()
 
+    def compile(self, **kwargs):
+        self.model = torch.compile(self.model, **kwargs)
+        self.history_net = torch.compile(self.history_net, **kwargs)
+
 
 class Consistency(nn.Module):
     """
@@ -360,3 +364,7 @@ class Consistency(nn.Module):
             assert sum(p.numel() for group in params for p in group["params"]) == sum(p.numel() for p in self.parameters())
             return params
         return self.parameters()
+
+    def compile(self, **kwargs):
+        self.model = torch.compile(self.model, **kwargs)
+        self.history_net = torch.compile(self.history_net, **kwargs)

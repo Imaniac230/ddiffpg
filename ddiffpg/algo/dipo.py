@@ -236,47 +236,50 @@ class AgentDIPO(ActorCriticBase):
         return log_info
     
     def update_critic(self, obs, action, reward, next_obs, done, next_obs_hist=None):
-        with torch.no_grad():
-            next_actions = self.get_tgt_policy_actions(next_obs, next_obs_hist)
-
-        current_Q1, current_Q2 = self.critic.get_q1_q2(obs, action)
-
-        if self.cfg.algo.cri_class == "DistributionalDoubleQ":
+        with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
             with torch.no_grad():
-                target_Q1, target_Q2 = self.critic_target.get_q1_q2(next_obs, next_actions)
-                target_Q1_projected = projection(next_dist=target_Q1,
-                                                reward=reward,
-                                                done=done,
-                                                gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
-                                                v_min=self.cfg.algo.v_min,
-                                                v_max=self.cfg.algo.v_max,
-                                                num_atoms=self.cfg.algo.num_atoms,
-                                                support=self.critic.z_atoms,
-                                                device=self.device)
-                target_Q2_projected = projection(next_dist=target_Q2,
-                                                reward=reward,
-                                                done=done,
-                                                gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
-                                                v_min=self.cfg.algo.v_min,
-                                                v_max=self.cfg.algo.v_max,
-                                                num_atoms=self.cfg.algo.num_atoms,
-                                                support=self.critic.z_atoms,
-                                                device=self.device)
-                target_Q = torch.min(target_Q1_projected, target_Q2_projected)
-            critic_loss = F.binary_cross_entropy(current_Q1, target_Q) + F.binary_cross_entropy(current_Q2, target_Q)
-        elif self.cfg.algo.cri_class == "DoubleQ":
-            with torch.no_grad():
-                target_Q = self.critic_target.get_q_min(next_obs, next_actions)
-                target_Q = reward + (1 - done) * (self.cfg.algo.gamma ** self.cfg.algo.nstep) * target_Q
-            critic_loss = F.mse_loss(current_Q1, target_Q) + F.mse_loss(current_Q2, target_Q)
-        else:
-            raise NotImplementedError
+                next_actions = self.get_tgt_policy_actions(next_obs, next_obs_hist)
+
+            current_Q1, current_Q2 = self.critic.get_q1_q2(obs, action)
+
+            if self.cfg.algo.cri_class == "DistributionalDoubleQ":
+                with torch.no_grad():
+                    target_Q1, target_Q2 = self.critic_target.get_q1_q2(next_obs, next_actions)
+                    target_Q1_projected = projection(next_dist=target_Q1,
+                                                    reward=reward,
+                                                    done=done,
+                                                    gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
+                                                    v_min=self.cfg.algo.v_min,
+                                                    v_max=self.cfg.algo.v_max,
+                                                    num_atoms=self.cfg.algo.num_atoms,
+                                                    support=self.critic.z_atoms,
+                                                    device=self.device)
+                    target_Q2_projected = projection(next_dist=target_Q2,
+                                                    reward=reward,
+                                                    done=done,
+                                                    gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
+                                                    v_min=self.cfg.algo.v_min,
+                                                    v_max=self.cfg.algo.v_max,
+                                                    num_atoms=self.cfg.algo.num_atoms,
+                                                    support=self.critic.z_atoms,
+                                                    device=self.device)
+                    target_Q = torch.min(target_Q1_projected, target_Q2_projected)
+                with torch.autocast(device_type=self.device.type, enabled=False):
+                    critic_loss = F.binary_cross_entropy(current_Q1, target_Q) + F.binary_cross_entropy(current_Q2, target_Q)
+            elif self.cfg.algo.cri_class == "DoubleQ":
+                with torch.no_grad():
+                    target_Q = self.critic_target.get_q_min(next_obs, next_actions)
+                    target_Q = reward + (1 - done) * (self.cfg.algo.gamma ** self.cfg.algo.nstep) * target_Q
+                critic_loss = F.mse_loss(current_Q1, target_Q) + F.mse_loss(current_Q2, target_Q)
+            else:
+                raise NotImplementedError
 
         grad_norm = self.optimizer_update(self.critic_optimizer, critic_loss)
         return critic_loss.item(), grad_norm.item()
     
     def update_actor(self, obs, target_action, obs_hist=None):
-        actor_loss = self.actor.get_loss(obs, target_action, obs_hist)
+        with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
+            actor_loss = self.actor.get_loss(obs, target_action, obs_hist)
         grad_norm = self.optimizer_update(self.actor_optimizer, actor_loss)
         return actor_loss.item(), grad_norm.item()
 
@@ -287,8 +290,9 @@ class AgentDIPO(ActorCriticBase):
         action_optimizer = torch.optim.Adam([action], lr=self.cfg.diffusion.action_lr, eps=1e-5)
         for i in range(self.cfg.diffusion.update_times):
             action.requires_grad_(True)
-            Q = critic.get_q_min(obs, action)
-            loss = -Q.mean()
+            with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
+                Q = critic.get_q_min(obs, action)
+                loss = -Q.mean()
             self.optimizer_update(action_optimizer, loss)
             action.requires_grad_(False)
             action.clamp_(-lim, lim)

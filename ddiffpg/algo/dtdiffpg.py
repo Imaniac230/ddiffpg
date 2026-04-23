@@ -426,66 +426,69 @@ class AgentDTDiffPG(ActorCriticBase):
         return log_info
     
     def update_critic(self, critic, critic_target, critic_optimizer, obs, action, reward, next_obs, embedded_next_obs, done, next_obs_hist, horizon_ids):
-        with torch.no_grad():
-            embedded_next_obs_horizon = self.reshape_to_horizon(embedded_next_obs, horizon_ids)
-            next_obs_hist_horizon = self.reshape_to_horizon(next_obs_hist, horizon_ids)
-            # extract states according to prediction type
-            if self.cfg.algo.predict_only_future_actions:
-                embedded_next_obs_horizon = embedded_next_obs_horizon[:, 0]
-                next_obs_hist_horizon = next_obs_hist_horizon[:, 0]
+        with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
+            with torch.no_grad():
+                embedded_next_obs_horizon = self.reshape_to_horizon(embedded_next_obs, horizon_ids)
+                next_obs_hist_horizon = self.reshape_to_horizon(next_obs_hist, horizon_ids)
+                # extract states according to prediction type
+                if self.cfg.algo.predict_only_future_actions:
+                    embedded_next_obs_horizon = embedded_next_obs_horizon[:, 0]
+                    next_obs_hist_horizon = next_obs_hist_horizon[:, 0]
+                else:
+                    embedded_next_obs_horizon = embedded_next_obs_horizon[:, self.cfg.observation_history_len - 1]
+                    next_obs_hist_horizon = next_obs_hist_horizon[:, self.cfg.observation_history_len - 1]
+                next_actions = self.get_tgt_policy_actions(embedded_next_obs_horizon, next_obs_hist_horizon)
+                # reshape the batched horizon sequences to a single squeezed batch
+                # (B', T, dim) -> (B, dim)
+                _, horizon_counts = torch.unique_consecutive(horizon_ids, return_counts=True)
+                a = []
+                for i in range(horizon_counts.shape[0]):
+                    # NOTE: If we didn't receive a full horizon worth of inputs (terminated before collecting enough data),
+                    # ignore all actions that would be predicted past the collected horizon sequence. This will also make sure
+                    # that the batch size after reshaping matches the original batch size.
+                    a.append(next_actions[i, :horizon_counts[i]])
+                next_actions = torch.cat(a)
+
+            current_Q1, current_Q2 = critic.get_q1_q2(obs, action)
+
+            if self.cfg.algo.cri_class == "DistributionalDoubleQ":
+                with torch.no_grad():
+                    target_Q1, target_Q2 = critic_target.get_q1_q2(next_obs, next_actions)
+                    target_Q1_projected = projection(next_dist=target_Q1,
+                                                            reward=reward,
+                                                            done=done,
+                                                            gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
+                                                            v_min=critic.v_min,
+                                                            v_max=critic.v_max,
+                                                            num_atoms=self.cfg.algo.num_atoms,
+                                                            support=critic.z_atoms,
+                                                            device=self.device)
+                    target_Q2_projected = projection(next_dist=target_Q2,
+                                                            reward=reward,
+                                                            done=done,
+                                                            gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
+                                                            v_min=critic.v_min,
+                                                            v_max=critic.v_max,
+                                                            num_atoms=self.cfg.algo.num_atoms,
+                                                            support=critic.z_atoms,
+                                                            device=self.device)
+                    target_Q = torch.min(target_Q1_projected, target_Q2_projected)
+                with torch.autocast(device_type=self.device.type, enabled=False):
+                    critic_loss = F.binary_cross_entropy(current_Q1, target_Q) + F.binary_cross_entropy(current_Q2, target_Q)
+            elif self.cfg.algo.cri_class == "DoubleQ":
+                with torch.no_grad():
+                    target_Q = critic_target.get_q_min(next_obs, next_actions)
+                    target_Q = reward + (1 - done) * (self.cfg.algo.gamma ** self.cfg.algo.nstep) * target_Q
+                critic_loss = F.mse_loss(current_Q1, target_Q) + F.mse_loss(current_Q2, target_Q)
             else:
-                embedded_next_obs_horizon = embedded_next_obs_horizon[:, self.cfg.observation_history_len - 1]
-                next_obs_hist_horizon = next_obs_hist_horizon[:, self.cfg.observation_history_len - 1]
-            next_actions = self.get_tgt_policy_actions(embedded_next_obs_horizon, next_obs_hist_horizon)
-            # reshape the batched horizon sequences to a single squeezed batch
-            # (B', T, dim) -> (B, dim)
-            _, horizon_counts = torch.unique_consecutive(horizon_ids, return_counts=True)
-            a = []
-            for i in range(horizon_counts.shape[0]):
-                # NOTE: If we didn't receive a full horizon worth of inputs (terminated before collecting enough data),
-                # ignore all actions that would be predicted past the collected horizon sequence. This will also make sure
-                # that the batch size after reshaping matches the original batch size.
-                a.append(next_actions[i, :horizon_counts[i]])
-            next_actions = torch.cat(a)
-
-        current_Q1, current_Q2 = critic.get_q1_q2(obs, action)
-
-        if self.cfg.algo.cri_class == "DistributionalDoubleQ":
-            with torch.no_grad():
-                target_Q1, target_Q2 = critic_target.get_q1_q2(next_obs, next_actions)
-                target_Q1_projected = projection(next_dist=target_Q1,
-                                                        reward=reward,
-                                                        done=done,
-                                                        gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
-                                                        v_min=critic.v_min,
-                                                        v_max=critic.v_max,
-                                                        num_atoms=self.cfg.algo.num_atoms,
-                                                        support=critic.z_atoms,
-                                                        device=self.device)
-                target_Q2_projected = projection(next_dist=target_Q2,
-                                                        reward=reward,
-                                                        done=done,
-                                                        gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
-                                                        v_min=critic.v_min,
-                                                        v_max=critic.v_max,
-                                                        num_atoms=self.cfg.algo.num_atoms,
-                                                        support=critic.z_atoms,
-                                                        device=self.device)
-                target_Q = torch.min(target_Q1_projected, target_Q2_projected)
-            critic_loss = F.binary_cross_entropy(current_Q1, target_Q) + F.binary_cross_entropy(current_Q2, target_Q)
-        elif self.cfg.algo.cri_class == "DoubleQ":
-            with torch.no_grad():
-                target_Q = critic_target.get_q_min(next_obs, next_actions)
-                target_Q = reward + (1 - done) * (self.cfg.algo.gamma ** self.cfg.algo.nstep) * target_Q
-            critic_loss = F.mse_loss(current_Q1, target_Q) + F.mse_loss(current_Q2, target_Q)
-        else:
-            raise NotImplementedError
+                raise NotImplementedError
 
         grad_norm = self.optimizer_update(critic_optimizer, critic_loss)
         return critic, critic_loss.item(), grad_norm.item()
 
     def update_actor(self, obs, target_action, obs_hist):
-        actor_loss = self.actor.get_loss(obs, target_action, obs_hist)
+        with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
+            actor_loss = self.actor.get_loss(obs, target_action, obs_hist)
         grad_norm = self.optimizer_update(self.actor_optimizer, actor_loss)
         return actor_loss.item(), grad_norm.item()
 
@@ -496,8 +499,9 @@ class AgentDTDiffPG(ActorCriticBase):
         action_optimizer = torch.optim.Adam([action], lr=self.cfg.diffusion.action_lr, eps=1e-5, fused=self.cfg.algo.fused_adam)
         for i in range(self.cfg.diffusion.update_times):
             action.requires_grad_(True)
-            Q = critic.get_q_min(obs, action)
-            loss = -Q.mean()
+            with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
+                Q = critic.get_q_min(obs, action)
+                loss = -Q.mean()
             self.optimizer_update(action_optimizer, loss)
             action.requires_grad_(False)
             action.clamp_(-lim, lim)

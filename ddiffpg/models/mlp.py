@@ -124,6 +124,10 @@ class TanhDiagGaussianMLPPolicy(MLPNet):
             return params
         return self.parameters()
 
+    def compile(self, **kwargs):
+        self.net = torch.compile(self.net, **kwargs)
+        self.history_net = torch.compile(self.history_net, **kwargs)
+
 
 class TanhMLPPolicy(MLPNet):
     def __init__(self, state_dim, act_dim, gpt_config=None, history_latent=256, device="cuda"):
@@ -152,6 +156,10 @@ class TanhMLPPolicy(MLPNet):
             return params
         return self.parameters()
 
+    def compile(self, **kwargs):
+        self.net = torch.compile(self.net, **kwargs)
+        self.history_net = torch.compile(self.history_net, **kwargs)
+
 
 class DoubleQ(nn.Module):
     def __init__(self, state_dim, act_dim, device="cuda"):
@@ -172,6 +180,10 @@ class DoubleQ(nn.Module):
     def get_q1(self, state: Tensor, action: Tensor) -> (Tensor, Tensor):
         input_x = torch.cat((state, action), dim=1)
         return self.net_q1(input_x)
+    
+    def compile(self, **kwargs):
+        self.net_q1 = torch.compile(self.net_q1, **kwargs)
+        self.net_q2 = torch.compile(self.net_q2, **kwargs)
 
 
 class DistributionalDoubleQ(nn.Module):
@@ -199,6 +211,10 @@ class DistributionalDoubleQ(nn.Module):
     def get_q1(self, state: Tensor, action: Tensor) -> (Tensor, Tensor):
         input_x = torch.cat((state, action), dim=1)
         return torch.softmax(self.net_q1(input_x), dim=1)
+
+    def compile(self, **kwargs):
+        self.net_q1 = torch.compile(self.net_q1, **kwargs)
+        self.net_q2 = torch.compile(self.net_q2, **kwargs)
 
 
 class DistributionalEnsembleQ(nn.Module):

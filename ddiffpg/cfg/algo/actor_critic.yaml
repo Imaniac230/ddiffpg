@@ -10,3 +10,5 @@ handle_timeout: True
 actor_lr_warmup_steps: 1000 # using 1000, same as diffusion_policy
 fused_adam_w: null
 fused_adam: null
+use_compilation: False
+use_amp: False

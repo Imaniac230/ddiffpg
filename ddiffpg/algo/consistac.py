@@ -361,45 +361,47 @@ class AgentConsistAC(ActorCriticBase):
         return log_info
 
     def update_critic(self, obs, action, reward, next_obs, done, next_obs_hist=None):
-        with torch.no_grad():
-            next_actions = self.get_tgt_policy_actions(next_obs, next_obs_hist)
-
-        current_Q1, current_Q2 = self.critic.get_q1_q2(obs, action)
-
-        if self.cfg.algo.cri_class == "DistributionalDoubleQ":
+        with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
             with torch.no_grad():
-                target_Q1, target_Q2 = self.critic_target.get_q1_q2(next_obs, next_actions)
-                target_Q1_projected = projection(next_dist=target_Q1,
-                                                reward=reward,
-                                                done=done,
-                                                gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
-                                                v_min=self.cfg.algo.v_min,
-                                                v_max=self.cfg.algo.v_max,
-                                                num_atoms=self.cfg.algo.num_atoms,
-                                                support=self.critic.z_atoms,
-                                                device=self.device)
-                target_Q2_projected = projection(next_dist=target_Q2,
-                                                reward=reward,
-                                                done=done,
-                                                gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
-                                                v_min=self.cfg.algo.v_min,
-                                                v_max=self.cfg.algo.v_max,
-                                                num_atoms=self.cfg.algo.num_atoms,
-                                                support=self.critic.z_atoms,
-                                                device=self.device)
-                target_Q = torch.min(target_Q1_projected, target_Q2_projected)
-            critic_loss = F.binary_cross_entropy(current_Q1, target_Q) + F.binary_cross_entropy(current_Q2, target_Q)
-        elif self.cfg.algo.cri_class == "DoubleQ":
-            with torch.no_grad():
-                #TODO(consistac): implement max_q_backup if necessary
-                target_Q = self.critic_target.get_q_min(next_obs, next_actions)
-                target_Q = reward + (1 - done) * (self.cfg.algo.gamma ** self.cfg.algo.nstep) * target_Q
-                # normalize the target_q
-                if self.cfg.algo.q_norm:
-                    target_Q = (target_Q) / (target_Q.std() + 1e-6)
-            critic_loss = F.mse_loss(current_Q1, target_Q) + F.mse_loss(current_Q2, target_Q)
-        else:
-            raise NotImplementedError
+                next_actions = self.get_tgt_policy_actions(next_obs, next_obs_hist)
+
+            current_Q1, current_Q2 = self.critic.get_q1_q2(obs, action)
+
+            if self.cfg.algo.cri_class == "DistributionalDoubleQ":
+                with torch.no_grad():
+                    target_Q1, target_Q2 = self.critic_target.get_q1_q2(next_obs, next_actions)
+                    target_Q1_projected = projection(next_dist=target_Q1,
+                                                    reward=reward,
+                                                    done=done,
+                                                    gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
+                                                    v_min=self.cfg.algo.v_min,
+                                                    v_max=self.cfg.algo.v_max,
+                                                    num_atoms=self.cfg.algo.num_atoms,
+                                                    support=self.critic.z_atoms,
+                                                    device=self.device)
+                    target_Q2_projected = projection(next_dist=target_Q2,
+                                                    reward=reward,
+                                                    done=done,
+                                                    gamma=self.cfg.algo.gamma ** self.cfg.algo.nstep,
+                                                    v_min=self.cfg.algo.v_min,
+                                                    v_max=self.cfg.algo.v_max,
+                                                    num_atoms=self.cfg.algo.num_atoms,
+                                                    support=self.critic.z_atoms,
+                                                    device=self.device)
+                    target_Q = torch.min(target_Q1_projected, target_Q2_projected)
+                with torch.autocast(device_type=self.device.type, enabled=False):
+                    critic_loss = F.binary_cross_entropy(current_Q1, target_Q) + F.binary_cross_entropy(current_Q2, target_Q)
+            elif self.cfg.algo.cri_class == "DoubleQ":
+                with torch.no_grad():
+                    #TODO(consistac): implement max_q_backup if necessary
+                    target_Q = self.critic_target.get_q_min(next_obs, next_actions)
+                    target_Q = reward + (1 - done) * (self.cfg.algo.gamma ** self.cfg.algo.nstep) * target_Q
+                    # normalize the target_q
+                    if self.cfg.algo.q_norm:
+                        target_Q = (target_Q) / (target_Q.std() + 1e-6)
+                critic_loss = F.mse_loss(current_Q1, target_Q) + F.mse_loss(current_Q2, target_Q)
+            else:
+                raise NotImplementedError
 
         grad_norm = self.optimizer_update(self.critic_optimizer, critic_loss)
         return critic_loss.item(), grad_norm.item()
@@ -409,59 +411,60 @@ class AgentConsistAC(ActorCriticBase):
     # the Q-value loss to optimize the target action, so we should decide if we shouldn't only use the BC loss without Q
     # here as in DDiffPG
     def update_actor(self, obs, target_action, obs_hist=None, itr=0):
-        # loss for Q-learning
-        new_action = self.actor(obs, obs_hist)
-        q1_new_action, q2_new_action = self.critic.get_q1_q2(obs, new_action)
-        if self.cfg.algo.cri_class == "DistributionalDoubleQ":
-            q1_new_action = torch.sum(q1_new_action * self.critic.z_atoms.to(self.device), dim=1)
-            q2_new_action = torch.sum(q2_new_action * self.critic.z_atoms.to(self.device), dim=1)
-        if np.random.uniform() > 0.5:
-            q_loss = - q1_new_action.mean() / q2_new_action.abs().mean().detach()
-        else:
-            q_loss = - q2_new_action.mean() / q1_new_action.abs().mean().detach()
-
-        if len(obs) > 0:
-            # loss for BC with consistency model
-            if self.cfg.algo.improved_ct:
-                N = improved_timesteps_schedule(itr, self.cfg.algo.update_times, initial_timesteps=10, final_timesteps=1280)
+        with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
+            # loss for Q-learning
+            new_action = self.actor(obs, obs_hist)
+            q1_new_action, q2_new_action = self.critic.get_q1_q2(obs, new_action)
+            if self.cfg.algo.cri_class == "DistributionalDoubleQ":
+                q1_new_action = torch.sum(q1_new_action * self.critic.z_atoms.to(self.device), dim=1)
+                q2_new_action = torch.sum(q2_new_action * self.critic.z_atoms.to(self.device), dim=1)
+            if np.random.uniform() > 0.5:
+                q_loss = - q1_new_action.mean() / q2_new_action.abs().mean().detach()
             else:
-                # N = math.ceil(math.sqrt((itr * (150**2 - 4) / self.cfg.algo.update_times) + 4) - 1) + 1  # s0=2, s1=150
-                N = timesteps_schedule(itr, self.cfg.algo.update_times, initial_timesteps=2, final_timesteps=150) # eqivalent to above
+                q_loss = - q2_new_action.mean() / q1_new_action.abs().mean().detach()
 
-            if self.adaptive_ema:
-                start_scales = 2.0  # s0
-                c = np.log(self.ema_decay) * start_scales  # https://github.com/openai/consistency_models/blob/6d26080c58244555c031dbc63080c0961af74200/cm/script_util.py#L195
-                self.target_ema = np.exp(c / N)
-            boundaries = kerras_boundaries(7.0, 0.002, N, self.actor.max_T).to(self.device)
+            if len(obs) > 0:
+                # loss for BC with consistency model
+                if self.cfg.algo.improved_ct:
+                    N = improved_timesteps_schedule(itr, self.cfg.algo.update_times, initial_timesteps=10, final_timesteps=1280)
+                else:
+                    # N = math.ceil(math.sqrt((itr * (150**2 - 4) / self.cfg.algo.update_times) + 4) - 1) + 1  # s0=2, s1=150
+                    N = timesteps_schedule(itr, self.cfg.algo.update_times, initial_timesteps=2, final_timesteps=150) # eqivalent to above
 
-            z = torch.randn_like(target_action)
-            if self.cfg.algo.improved_ct:
-                t = lognormal_timestep_distribution(target_action.shape[0], boundaries, mean=-1.1, std=2.0)
-                t = t.view(-1, 1).to(self.device)
+                if self.adaptive_ema:
+                    start_scales = 2.0  # s0
+                    c = np.log(self.ema_decay) * start_scales  # https://github.com/openai/consistency_models/blob/6d26080c58244555c031dbc63080c0961af74200/cm/script_util.py#L195
+                    self.target_ema = np.exp(c / N)
+                boundaries = kerras_boundaries(7.0, 0.002, N, self.actor.max_T).to(self.device)
+
+                z = torch.randn_like(target_action)
+                if self.cfg.algo.improved_ct:
+                    t = lognormal_timestep_distribution(target_action.shape[0], boundaries, mean=-1.1, std=2.0)
+                    t = t.view(-1, 1).to(self.device)
+                else:
+                    t = torch.randint(0, N - 1, (target_action.shape[0], 1), device=self.device)
+                t_1 = boundaries[t]
+                t_2 = boundaries[t + 1]
+
+                if self.cfg.algo.improved_ct:
+                    teacher_model = None  # same as self.actor
+                else:
+                    teacher_model = self.ema_actor
+
+                bc_loss = self.actor.loss(obs, target_action, z, t_1, t_2, obs_hist, teacher_model)
             else:
-                t = torch.randint(0, N - 1, (target_action.shape[0], 1), device=self.device)
-            t_1 = boundaries[t]
-            t_2 = boundaries[t + 1]
-
-            if self.cfg.algo.improved_ct:
-                teacher_model = None  # same as self.actor
+                bc_loss = torch.zeros((1,), device=self.device)
+            
+            mean_bc_loss = bc_loss.mean()
+            if self.loss_ema is None:
+                self.loss_ema = mean_bc_loss.item()
             else:
-                teacher_model = self.ema_actor
+                self.loss_ema = 0.9 * self.loss_ema + 0.1 * mean_bc_loss.item()
 
-            bc_loss = self.actor.loss(obs, target_action, z, t_1, t_2, obs_hist, teacher_model)
-        else:
-            bc_loss = torch.zeros((1,), device=self.device)
-        
-        mean_bc_loss = bc_loss.mean()
-        if self.loss_ema is None:
-            self.loss_ema = mean_bc_loss.item()
-        else:
-            self.loss_ema = 0.9 * self.loss_ema + 0.1 * mean_bc_loss.item()
-
-        if self.cfg.algo.scale_consis_loss:
-            delta_t = t_2 - t_1 # shape: (batch_size, 1)
-            mean_bc_loss = (100./delta_t * bc_loss).mean()  # this is a simple fix for scale issue; there maybe finer version
-        actor_loss = mean_bc_loss + self.cfg.algo.ql.eta * q_loss
+            if self.cfg.algo.scale_consis_loss:
+                delta_t = t_2 - t_1 # shape: (batch_size, 1)
+                mean_bc_loss = (100./delta_t * bc_loss).mean()  # this is a simple fix for scale issue; there maybe finer version
+            actor_loss = mean_bc_loss + self.cfg.algo.ql.eta * q_loss
 
         grad_norm = self.optimizer_update(self.actor_optimizer, actor_loss)
         return actor_loss.item(), grad_norm.item()
@@ -473,8 +476,9 @@ class AgentConsistAC(ActorCriticBase):
         action_optimizer = torch.optim.Adam([action], lr=self.cfg.diffusion.action_lr, eps=1e-5)
         for i in range(self.cfg.diffusion.update_times):
             action.requires_grad_(True)
-            Q = critic.get_q_min(obs, action)
-            loss = -Q.mean()
+            with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
+                Q = critic.get_q_min(obs, action)
+                loss = -Q.mean()
             self.optimizer_update(action_optimizer, loss)
             action.requires_grad_(False)
             action.clamp_(-lim, lim)

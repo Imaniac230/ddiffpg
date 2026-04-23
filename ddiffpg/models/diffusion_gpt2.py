@@ -1183,3 +1183,6 @@ class DiffusionTransformerPolicy(nn.Module):
                 p.numel() for p in self.parameters()
             )
         return params
+
+    def compile(self, **kwargs):
+        self.net = torch.compile(self.net, **kwargs)

@@ -112,15 +112,20 @@ class ActorCriticBase:
                                 gpt_config=gpt_config, device=self.cfg.device).to(self.cfg.device)
         else:
             self.actor = act_class(self.obs_dim, self.action_dim, gpt_config=gpt_config, device=self.cfg.device).to(self.cfg.device)
+        if self.cfg.algo.use_compilation:
+            self.actor.compile()
 
         if self.cfg.algo.cri_class == "DistributionalDoubleQ":
-            self.critic = cri_class(self.obs_dim, self.action_dim, 
-                                    v_min=self.cfg.algo.v_min, 
+            self.critic = cri_class(self.obs_dim, self.action_dim,
+                                    v_min=self.cfg.algo.v_min,
                                     v_max=self.cfg.algo.v_max,
                                     num_atoms=self.cfg.algo.num_atoms,
                                     device=self.cfg.device).to(self.cfg.device)
         else:
             self.critic = cri_class(self.obs_dim, self.action_dim, device=self.cfg.device).to(self.cfg.device)
+        if self.cfg.algo.use_compilation:
+            self.critic.compile()
+
         self.actor_optimizer = torch.optim.AdamW(self.actor.configured_parameters(), self.cfg.algo.actor_lr, fused=self.cfg.algo.fused_adam_w)
         self.critic_optimizer = torch.optim.AdamW(self.critic.parameters(), self.cfg.algo.critic_lr, fused=self.cfg.algo.fused_adam_w)
         self.return_tracker = Tracker(self.cfg.algo.tracker_len)
@@ -159,6 +164,10 @@ class ActorCriticBase:
                 'cumulative_reward': cumu_return,
                 'step': step}
 
+    #TODO(amp-grad-scaler): Inspect if we should also use gradient scaling when amp autocasting is enabled,
+    # and if we are actually realizing the benefits of amp and model compilation.
+    # https://docs.pytorch.org/tutorials/recipes/recipes/amp_recipe.html
+    # https://docs.pytorch.org/docs/stable/notes/amp_examples.html#amp-examples
     def optimizer_update(self, optimizer, objective):
         optimizer.zero_grad(set_to_none=True)
         objective.backward()

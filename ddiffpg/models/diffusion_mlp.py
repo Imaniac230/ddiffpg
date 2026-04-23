@@ -347,3 +347,7 @@ class DiffusionPolicy(nn.Module):
             assert sum(p.numel() for group in params for p in group["params"]) == sum(p.numel() for p in self.parameters())
             return params
         return self.parameters()
+
+    def compile(self, **kwargs):
+        self.net = torch.compile(self.net, **kwargs)
+        self.history_net = torch.compile(self.history_net, **kwargs)

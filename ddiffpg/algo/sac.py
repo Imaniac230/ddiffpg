@@ -204,24 +204,27 @@ class AgentSAC(ActorCriticBase):
         return log_info
 
     def update_critic(self, obs, action, reward, next_obs, done, next_obs_hist=None):
-        with torch.no_grad():
-            next_actions, _, log_prob = self.actor.get_actions_logprob(next_obs, next_obs_hist)
-            target_Q = self.critic_target.get_q_min(next_obs, next_actions) - self.get_alpha() * log_prob
-            target_Q = reward + (1 - done) * (self.cfg.algo.gamma ** self.cfg.algo.nstep) * target_Q
-        current_Q1, current_Q2 = self.critic.get_q1_q2(obs, action)
-        critic_loss = F.mse_loss(current_Q1, target_Q) + F.mse_loss(current_Q2, target_Q)
+        with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
+            with torch.no_grad():
+                next_actions, _, log_prob = self.actor.get_actions_logprob(next_obs, next_obs_hist)
+                target_Q = self.critic_target.get_q_min(next_obs, next_actions) - self.get_alpha() * log_prob
+                target_Q = reward + (1 - done) * (self.cfg.algo.gamma ** self.cfg.algo.nstep) * target_Q
+            current_Q1, current_Q2 = self.critic.get_q1_q2(obs, action)
+            critic_loss = F.mse_loss(current_Q1, target_Q) + F.mse_loss(current_Q2, target_Q)
         grad_norm = self.optimizer_update(self.critic_optimizer, critic_loss)
         return critic_loss.item(), grad_norm.item()
 
     def update_actor(self, obs, obs_hist=None):
         self.critic.requires_grad_(False)
-        actions, _, log_prob = self.actor.get_actions_logprob(obs, obs_hist)
-        Q = self.critic.get_q_min(obs, actions)
-        actor_loss = (self.get_alpha() * log_prob - Q).mean()
+        with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
+            actions, _, log_prob = self.actor.get_actions_logprob(obs, obs_hist)
+            Q = self.critic.get_q_min(obs, actions)
+            actor_loss = (self.get_alpha() * log_prob - Q).mean()
         grad_norm = self.optimizer_update(self.actor_optimizer, actor_loss)
         self.critic.requires_grad_(True)
 
         if self.cfg.algo.alpha is None:
-            alpha_loss = (self.get_alpha(detach=False) * (-log_prob - self.target_entropy).detach()).mean()
+            with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=self.cfg.algo.use_amp):
+                alpha_loss = (self.get_alpha(detach=False) * (-log_prob - self.target_entropy).detach()).mean()
             self.optimizer_update(self.alpha_optim, alpha_loss)
         return actor_loss.item(), grad_norm.item(), torch.abs(actions).mean().item()
