@@ -133,8 +133,15 @@ def plot_traj(kwargs, points):
     plt.close()
     return image
 
-def plot_goals(desired, achieved):
+def plot_goals(desired, achieved, x_lim=None, y_lim=None):
     fig, ax = plt.subplots()
+    # compute limits
+    if x_lim is not None:
+        x_lim = (min(x_lim[0], min(achieved[:, 0])), max(x_lim[1], max(achieved[:, 0])))
+        ax.set_xlim(x_lim)
+    if y_lim is not None:
+        y_lim = (min(y_lim[0], min(achieved[:, 1])), max(y_lim[1], max(achieved[:, 1])))
+        ax.set_ylim(y_lim)
     # draw points
     ax.scatter(achieved[:, 0], achieved[:, 1], s=0.1, color=colors[0])
     # draw start and goal positions
