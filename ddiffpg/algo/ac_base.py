@@ -20,6 +20,8 @@ class ActorCriticBase:
     cfg: DictConfig
 
     def __post_init__(self):
+        torch.set_float32_matmul_precision("high")
+
         if self.cfg.algo.fused_adam_w is None:
             fused_available = 'fused' in inspect.signature(torch.optim.AdamW).parameters
             self.cfg.algo.fused_adam_w = fused_available and 'cuda' in self.cfg.device
