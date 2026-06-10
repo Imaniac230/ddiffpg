@@ -18,6 +18,7 @@ from ddiffpg.replay.diffusion_replay import DiffusionGoalBuffer
 from ddiffpg.utils.distl_util import projection
 from ddiffpg.utils.torch_util import add_embedding
 from ddiffpg.utils.intrinsic import IntrinsicM
+from ddiffpg.utils.embedding import Embedder
 
 
 @dataclass
@@ -81,6 +82,19 @@ class AgentDDiffPG(ActorCriticBase):
         self.mode_embedding = []
         self.num_mode = 1
         self.exp_scheduler = None
+
+        if 'Orpheus' in self.cfg.env.name and self.cfg.algo.use_embedding:
+            self.embedder = Embedder(
+                self.obs_dim,
+                self.cfg.algo.embedding_dim,
+                hidden_layers=[256],
+                fused_adam_w=self.cfg.algo.fused_adam_w,
+                device=self.device,
+            ).to(self.device)
+            if self.cfg.algo.use_compilation:
+                self.embedder.compile()
+        else:
+            self.embedder = None
 
     def get_actions(self, obs, obs_hist=None, sample=True):
         if self.cfg.algo.obs_norm:
@@ -215,6 +229,8 @@ class AgentDDiffPG(ActorCriticBase):
         actor_grad_list = list()
         dynamic_loss_list = list()
         dynamic_grad_list = list()
+        embedding_loss_list = list()
+        embedding_grad_list = list()
         reward_intrinsic_list = list()
         mean_action_list = list()
         num_modes_list = list()
@@ -245,7 +261,6 @@ class AgentDDiffPG(ActorCriticBase):
                 next_obs = self.intrinsic.join_obs(next_obs, next_goal_obs)
             reward_intrinsic = self.intrinsic.compute_reward(obs, next_obs)
             rewards = reward + reward_intrinsic
-            reward_intrinsic += reward.clamp(max=0)
             reward_intrinsic_list.append(reward_intrinsic.mean().item())
             
             prev = 0
@@ -260,7 +275,15 @@ class AgentDDiffPG(ActorCriticBase):
                 next_state = data_list[i]["batch"][4]
                 # for exploratory mode when i == 0
                 if i == 0:
-                    reward = reward_intrinsic[prev:prev+cur_batch]
+                    if "Orpheus" in self.cfg.env.name:
+                        #TODO(orpheus-exploration-intrinsic): using the full reward signal to guide initial exploration as well,
+                        # decide how we're going to approach this:
+                        #   - use it only for the initial mode discovery and then revert to pure intrinsic exploration?
+                        #   - always use it for exploration and just let clustering handle any mode separation?
+                        #   - use some different smarter scheme for exploration?
+                        reward = rewards[prev:prev+cur_batch]
+                    else:
+                        reward = reward_intrinsic[prev:prev+cur_batch]
                     self.explore_n = state.shape[0]
                     embedding = data_list[i]["embedding"]
                     embedded_state = add_embedding(state, embedding, p=0)
@@ -301,7 +324,17 @@ class AgentDDiffPG(ActorCriticBase):
                         critic=critic
                         )
                 mean_action_list.append(mean_action)
-                
+
+                # update embedder
+                #TODO(learned-embedder): we have several options for how to integrate this:
+                #  - train embedder as an independent module and only use it for deployment
+                #  - chain embedder predictions with observations during training
+                if 'Orpheus' in self.cfg.env.name and self.cfg.algo.use_embedding:
+                    target_embedding = embedding.unsqueeze(0).repeat(state.shape[0], 1)
+                    embedding_loss, embedding_grad_norm = self.embedder.update(state, target_embedding)
+                    embedding_loss_list.append(embedding_loss)
+                    embedding_grad_list.append(embedding_grad_norm)
+
                 state_list.append(embedded_state)
                 action_list.append(new_action)
                 if data_list[i]["batch"][6] is not None:
@@ -353,6 +386,9 @@ class AgentDDiffPG(ActorCriticBase):
             log_info["train/state_coverage"] = self.pos_history.get_density()
         if 'Orpheus' in self.cfg.env.name:
             log_info["train/goal_coverage"] = self.goal_tracker.get_coverage_density()
+            if self.cfg.algo.use_embedding:
+                log_info["train/embedding_loss"] = np.mean(embedding_loss_list)
+                log_info["train/embedding_grad"] = np.mean(embedding_grad_list)
         return log_info
     
     def update_critic(self, critic, critic_target, critic_optimizer, obs, action, reward, next_obs, embedded_next_obs, done, next_obs_hist=None):
