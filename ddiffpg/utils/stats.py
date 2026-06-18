@@ -5,13 +5,17 @@ from omegaconf import OmegaConf
 from pathlib import Path
 
 
-def has_values(data):
+def has_values(data, values: str):
+    return values in data and len(data[values]) != 0
+
+
+def has_any_values(data):
     return (
-        ("train" in data and len(data["train"]) != 0)
-        or ("eval" in data and len(data["eval"]) != 0)
-        or ("actor" in data and len(data["actor"]) != 0)
-        or ("critic" in data and len(data["critic"]) != 0)
-        or ("dynamic" in data and len(data["dynamic"]) != 0)
+        has_values(data, "train")
+        or has_values(data, "eval")
+        or has_values(data, "actor")
+        or has_values(data, "critic")
+        or has_values(data, "dynamic")
     )
 
 
@@ -30,6 +34,7 @@ def visualize(log_file):
     losses_xy = {"actor": [], "critic": [], "dynamic": []}
     lengths_xy = {"eval": [], "train": []}
     goals_xy = {"eval": [], "train": []}
+    actions_xy = {"train": []}
     for d in data:
         if "eval/return" in d:
             returns_xy["eval"].append((d["global_steps"], d["eval/return"]))
@@ -50,6 +55,8 @@ def visualize(log_file):
             lengths_xy["train"].append((d["global_steps"], d["train/episode_length"]))
         if "train/successful_goals" in d:
             goals_xy["train"].append((d["global_steps"], d["train/successful_goals"]))
+        if "train/mean_action" in d:
+            actions_xy["train"].append((d["global_steps"], d["train/mean_action"]))
 
     # unpack the list of tuples to tuple of lists
     for k, v in returns_xy.items():
@@ -60,32 +67,34 @@ def visualize(log_file):
         lengths_xy[k] = list(zip(*v))
     for k, v in goals_xy.items():
         goals_xy[k] = list(zip(*v))
+    for k, v in actions_xy.items():
+        actions_xy[k] = list(zip(*v))
 
     fig = plt.figure(figsize=(22, 10))
 
     # prepare figure subplots for available data
     rows = 0
-    if has_values(returns_xy):
+    if has_any_values(returns_xy):
         rows += 1
-    if has_values(losses_xy):
+    if has_any_values(losses_xy):
         rows += 1
-    if has_values(lengths_xy):
+    if has_any_values(lengths_xy) or has_any_values(actions_xy):
         rows += 1
-    if has_values(goals_xy):
+    if has_any_values(goals_xy):
         rows += 1
     position = 1
     ax = None
 
-    if has_values(returns_xy):
+    if has_any_values(returns_xy):
         if ax is not None:
             ax.set_xticklabels([])
         # Panel 1: returns: both train and val
         ax = plt.subplot(rows, 1, position)
-        if len(returns_xy["train"]) != 0:
+        if has_values(returns_xy, "train"):
             xs, ys = returns_xy["train"]
             plt.plot(xs, ys, label="train")
             logger.info(f"Max Average Train Return: {max(ys)}")
-        if len(returns_xy["eval"]) != 0:
+        if has_values(returns_xy, "eval"):
             xs, ys = returns_xy["eval"]
             plt.plot(xs, ys, label="eval")
             logger.info(f"Max Average Evaluation Return: {max(ys)}")
@@ -96,20 +105,20 @@ def visualize(log_file):
         plt.minorticks_on()
         position += 1
 
-    if has_values(losses_xy):
+    if has_any_values(losses_xy):
         if ax is not None:
             ax.set_xticklabels([])
         # Panel 2: losses: actor, critic, and dynamic
         ax = plt.subplot(rows, 1, position)
-        if len(losses_xy["actor"]) != 0:
+        if has_values(losses_xy, "actor"):
             xs, ys = losses_xy["actor"]
             plt.plot(xs, ys, label="actor")
             logger.info(f"Min Average Actor Loss: {min(ys)}")
-        if len(losses_xy["critic"]) != 0:
+        if has_values(losses_xy, "critic"):
             xs, ys = losses_xy["critic"]
             plt.plot(xs, ys, label="critic")
             logger.info(f"Min Average Critic Loss: {min(ys)}")
-        if len(losses_xy["dynamic"]) != 0:
+        if has_values(losses_xy, "dynamic"):
             xs, ys = losses_xy["dynamic"]
             plt.plot(xs, ys, label="dynamic")
             logger.info(f"Min Average Dynamic Loss: {min(ys)}")
@@ -120,36 +129,45 @@ def visualize(log_file):
         plt.minorticks_on()
         position += 1
 
-    if has_values(lengths_xy):
+    if has_any_values(lengths_xy) or has_any_values(actions_xy):
         if ax is not None:
             ax.set_xticklabels([])
-        # Panel 3: episode lengths: both train and val
+        # Panel 3: episode lengths: both train and val (and separate train actions)
         ax = plt.subplot(rows, 1, position)
-        if len(lengths_xy["train"]) != 0:
+        if has_values(lengths_xy, "train"):
             xs, ys = lengths_xy["train"]
             plt.plot(xs, ys, label="train")
             logger.info(f"Min Average Train Episode Length: {min(ys)}")
-        if len(lengths_xy["eval"]) != 0:
+        if has_values(lengths_xy, "eval"):
             xs, ys = lengths_xy["eval"]
             plt.plot(xs, ys, label="eval")
             logger.info(f"Min Average Evaluation Episode Length: {min(ys)}")
         plt.ylabel("episode length")
         plt.legend()
-        plt.title(f"{cfg.algo.name}: Average Episode Length From Env Batch")
+        plt.title(f"{cfg.algo.name}: Average Episode Length and Action From Env Batch")
         plt.grid(True, which="both", axis="both")
+        plt.minorticks_on()
+        ax.twinx()
+        secondary_color = plt.rcParams["axes.prop_cycle"].by_key()["color"][2]
+        if has_values(actions_xy, "train"):
+            xs, ys = actions_xy["train"]
+            plt.plot(xs, ys, color=secondary_color, label="train")
+            logger.info(f"Min Average Train Action: {min(ys)}")
+        plt.ylabel("action")
+        plt.legend()
         plt.minorticks_on()
         position += 1
 
-    if has_values(goals_xy):
+    if has_any_values(goals_xy):
         if ax is not None:
             ax.set_xticklabels([])
         # Panel 4: successfully completed goals: both train and val
         ax = plt.subplot(rows, 1, position)
-        if len(goals_xy["train"]) != 0:
+        if has_values(goals_xy, "train"):
             xs, ys = goals_xy["train"]
             plt.plot(xs, ys, label="train")
             logger.info(f"Total Average Train Successful Goals: {max(ys)}")
-        if len(goals_xy["eval"]) != 0:
+        if has_values(goals_xy, "eval"):
             xs, ys = goals_xy["eval"]
             plt.plot(xs, ys, label="eval")
             logger.info(f"Total Average Evaluation Successful Goals: {max(ys)}")
