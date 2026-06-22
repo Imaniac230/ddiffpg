@@ -126,7 +126,8 @@ class TanhDiagGaussianMLPPolicy(MLPNet):
 
     def compile(self, **kwargs):
         self.net = torch.compile(self.net, **kwargs)
-        self.history_net = torch.compile(self.history_net, **kwargs)
+        if self.history_net is not None:
+            self.history_net = torch.compile(self.history_net, **kwargs)
 
 
 class TanhMLPPolicy(MLPNet):
@@ -158,7 +159,8 @@ class TanhMLPPolicy(MLPNet):
 
     def compile(self, **kwargs):
         self.net = torch.compile(self.net, **kwargs)
-        self.history_net = torch.compile(self.history_net, **kwargs)
+        if self.history_net is not None:
+            self.history_net = torch.compile(self.history_net, **kwargs)
 
 
 class DoubleQ(nn.Module):

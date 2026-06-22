@@ -249,7 +249,8 @@ class Diffusion(nn.Module):
 
     def compile(self, **kwargs):
         self.model = torch.compile(self.model, **kwargs)
-        self.history_net = torch.compile(self.history_net, **kwargs)
+        if self.history_net is not None:
+            self.history_net = torch.compile(self.history_net, **kwargs)
 
 
 class Consistency(nn.Module):
@@ -367,4 +368,5 @@ class Consistency(nn.Module):
 
     def compile(self, **kwargs):
         self.model = torch.compile(self.model, **kwargs)
-        self.history_net = torch.compile(self.history_net, **kwargs)
+        if self.history_net is not None:
+            self.history_net = torch.compile(self.history_net, **kwargs)
