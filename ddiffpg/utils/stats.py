@@ -1,8 +1,11 @@
 import json
 import matplotlib.pyplot as plt
+import seaborn as sns
 from loguru import logger
 from omegaconf import OmegaConf
 from pathlib import Path
+
+sns.set_theme()
 
 
 def has_values(data, values: str):

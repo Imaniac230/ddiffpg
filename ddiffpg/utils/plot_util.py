@@ -5,6 +5,8 @@ from matplotlib.patches import Rectangle, Circle
 from scipy.cluster.hierarchy import dendrogram
 from umap import UMAP
 
+sns.set_theme()
+
 
 colors = ['#808080', '#3cb44b', '#ffe119', '#4363d8', '#f58231', '#911eb4', 
             '#46f0f0', '#f032e6', '#bcf60c', '#fabebe', '#008080', '#e6beff', 

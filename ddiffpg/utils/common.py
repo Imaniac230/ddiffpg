@@ -15,6 +15,8 @@ from omegaconf import OmegaConf
 import matplotlib.pyplot as plt
 import seaborn as sns
 
+sns.set_theme()
+
 
 def init_wandb(cfg):
     wandb_cfg = OmegaConf.to_container(cfg, resolve=True,

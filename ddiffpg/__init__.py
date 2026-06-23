@@ -1,14 +1,18 @@
 # NOTE: Force using the pip matplotlib version to avoid the stupid conflicts.
 # We cannot simply remove the apt version, since some ROS packages depend on it
 # and we don't want to setup virtualenv just for this crap.
-import sys
+def force_pip_installed_matplotlib():
+    import sys
 
-for mod in list(sys.modules):
-    if mod.startswith("mpl_toolkits"):
-        del sys.modules[mod]
-for idx, path in enumerate(sys.path):
-    if path == "/usr/lib/python3/dist-packages":
-        del sys.path[idx]
+    for mod in list(sys.modules):
+        if mod.startswith("mpl_toolkits"):
+            del sys.modules[mod]
+    for idx, path in enumerate(sys.path):
+        if path == "/usr/lib/python3/dist-packages":
+            del sys.path[idx]
+
+
+force_pip_installed_matplotlib()
 
 import os
 from pathlib import Path
