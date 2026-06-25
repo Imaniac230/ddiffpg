@@ -11,11 +11,6 @@ from collections import deque
 from typing import Tuple
 
 
-#FIXME(velocity-space-clustering): we'll want to perform clustering based on some combination of
-# wheel observations, lin/ang velocity/acceleration observations, and environment params, since multiple
-# velocity (and possibly other variables as well) observations can still correspond to a single mode
-
-
 class DiffusionGoalBuffer:
     def __init__(self, cfg,
                  capacity: int,
