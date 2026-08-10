@@ -8,7 +8,7 @@ from torch.distributions import Independent
 from torch.distributions import Normal
 
 from ddiffpg.utils.torch_util import SquashedNormal
-from ddiffpg.models.gpt2 import LatentTemporalTransformer
+from ddiffpg.models.gpt2 import LatentTemporalTransformer, LSTM
 
 
 def create_simple_mlp(in_dim, out_dim, hidden_layers, act=nn.ELU):
@@ -79,6 +79,7 @@ class TanhDiagGaussianMLPPolicy(MLPNet):
                          hidden_layers=hidden_layers)
         self.device = device
         self.history_net = LatentTemporalTransformer(gpt_config, state_dim, history_latent) if gpt_config is not None else None
+        # self.history_net = LSTM(gpt_config, state_dim, history_latent) if gpt_config is not None else None
         self.log_sqrt_2pi = np.log(np.sqrt(2 * np.pi))
         self.log_std_min = -5
         self.log_std_max = 5
@@ -134,6 +135,7 @@ class TanhMLPPolicy(MLPNet):
     def __init__(self, state_dim, act_dim, gpt_config=None, history_latent=256, device="cuda"):
         super().__init__(state_dim + (history_latent if gpt_config is not None else 0), act_dim)
         self.history_net = LatentTemporalTransformer(gpt_config, state_dim, history_latent) if gpt_config is not None else None
+        # self.history_net = LSTM(gpt_config, state_dim, history_latent) if gpt_config is not None else None
         self.device = device
 
     def forward(self, state, state_hist=None):

@@ -391,3 +391,35 @@ class LatentTemporalTransformer(nn.Module):
             p.numel() for p in self.parameters()
         )
         return optim_groups
+
+
+# LSTM wrapper for ablations.
+
+
+class LSTM(nn.LSTM):
+    def __init__(self, config, input_size, output_size, **kwargs) -> None:
+        super().__init__(
+            config.n_embd,
+            config.n_embd,
+            batch_first=True,
+            num_layers=config.n_layer,
+            bias=config.bias,
+            dropout=config.dropout,
+            **kwargs,
+        )
+
+        self.in_proj = nn.Linear(input_size, config.n_embd)
+        self.latent_token = nn.Parameter(torch.zeros(1, 1, config.n_embd))
+        self.lm_head = nn.Linear(config.n_embd, output_size, bias=False)
+
+    def forward(self, input, hx=None):
+        B, _, _ = input.shape
+        input = self.in_proj(input)  # shape (B, T, n_embd)
+        batch_latent_token = self.latent_token.expand(B, -1, -1)
+        input = torch.cat([batch_latent_token, input], dim=1)  # shape (B, T+1, n_embd)
+        input = super().forward(input, hx)[0]
+        input = input[:, 0]  # shape (B, n_embd)
+        return self.lm_head(input)
+
+    def configured_parameters(self, _=None):
+        return self.parameters()

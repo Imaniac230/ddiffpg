@@ -420,6 +420,12 @@ class AgentDDiffPG(ActorCriticBase):
                                                             support=critic.z_atoms,
                                                             device=self.device)
                     target_Q = torch.min(target_Q1_projected, target_Q2_projected)
+                    # NOTE: Instead of creating a distorted mixture of distribution bins, we should pick one from the whole projected distributions,
+                    # depending on the minimum from each distribution mean. However, we found borderline improvements and even degradation in some
+                    # cases, so we're keeping the original DDiffPG implementation.
+                    # target_Q1_projected_mean = torch.sum(target_Q1_projected * critic.z_atoms, dim=1, keepdim=True)
+                    # target_Q2_projected_mean = torch.sum(target_Q2_projected * critic.z_atoms, dim=1, keepdim=True)
+                    # target_Q = torch.where(target_Q1_projected_mean < target_Q2_projected_mean, target_Q1_projected, target_Q2_projected)
                 with torch.autocast(device_type=self.device.type, enabled=False):
                     critic_loss = F.binary_cross_entropy(current_Q1, target_Q) + F.binary_cross_entropy(current_Q2, target_Q)
             elif self.cfg.algo.cri_class == "DoubleQ":

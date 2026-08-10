@@ -14,7 +14,7 @@ from ddiffpg.models.baseline_helpers import (cosine_beta_schedule,
                             SinusoidalPosEmb)
 from ddiffpg.models.baseline_helpers import Progress, Silent
 
-from ddiffpg.models.gpt2 import LatentTemporalTransformer
+from ddiffpg.models.gpt2 import LatentTemporalTransformer, LSTM
 
 # https://github.com/quantumiracle/Consistency_Model_For_Reinforcement_Learning/blob/master/agents/consistency.py
 # https://github.com/quantumiracle/Consistency_Model_For_Reinforcement_Learning/blob/master/agents/diffusion.py
@@ -69,6 +69,7 @@ class Diffusion(nn.Module):
         self.action_dim = action_dim
         self.max_action = max_action
         self.history_net = LatentTemporalTransformer(gpt_config, state_dim, history_latent) if gpt_config is not None else None
+        # self.history_net = LSTM(gpt_config, state_dim, history_latent) if gpt_config is not None else None
         self.model = MLP(state_dim=state_dim + (history_latent if gpt_config is not None else 0), action_dim=action_dim, device=device)
         self.device = device
 
@@ -270,6 +271,7 @@ class Consistency(nn.Module):
         self.action_dim = action_dim
         self.max_action = max_action
         self.history_net = LatentTemporalTransformer(gpt_config, state_dim, history_latent) if gpt_config is not None else None
+        # self.history_net = LSTM(gpt_config, state_dim, history_latent) if gpt_config is not None else None
         self.model = MLP(state_dim=state_dim + (history_latent if gpt_config is not None else 0), action_dim=action_dim, device=device)
         self.clip_denoised = clip_denoised
         self.action_norm = action_norm

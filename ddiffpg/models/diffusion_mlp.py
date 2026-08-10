@@ -5,7 +5,7 @@ import torch
 import torch.nn as nn
 from diffusers.schedulers.scheduling_ddpm import DDPMScheduler
 
-from ddiffpg.models.gpt2 import LatentTemporalTransformer
+from ddiffpg.models.gpt2 import LatentTemporalTransformer, LSTM
 
 
 class SinusoidalPosEmb(nn.Module):
@@ -162,6 +162,7 @@ class DiffusionPolicy(nn.Module):
 
         # init observation history network if used
         self.history_net = LatentTemporalTransformer(gpt_config, state_dim - embedding_dim, history_latent) if gpt_config is not None else None
+        # self.history_net = LSTM(gpt_config, state_dim - embedding_dim, history_latent) if gpt_config is not None else None
 
         # init network
         self.net = DiffusionNet(
