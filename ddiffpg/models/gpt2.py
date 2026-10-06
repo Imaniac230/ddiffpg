@@ -422,4 +422,4 @@ class LSTM(nn.LSTM):
         return self.lm_head(input)
 
     def configured_parameters(self, _=None):
-        return self.parameters()
+        return [{"params": [p for p in self.parameters()]}]
