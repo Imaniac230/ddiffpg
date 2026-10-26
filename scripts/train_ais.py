@@ -55,8 +55,7 @@ def count_params(module, depth=1, non_embedding=True):
 
 
 @hydra.main(
-    config_path=ddiffpg.LIB_PATH.joinpath("cfg").as_posix(),
-    config_name="default",
+    config_path=ddiffpg.LIB_PATH.joinpath("cfg").as_posix(), config_name="default"
 )
 def main(cfg: DictConfig):
     torch.set_num_threads(torch.get_num_threads())
@@ -188,7 +187,7 @@ def main(cfg: DictConfig):
     global_steps = 0
     agent.reset_agent(seed=cfg.seed)
     ret_max = float("-inf")
-    checkpoint_target: float = 10.0
+    checkpoint_target: float = 5.0
     eval_episode: int = 0
 
     if is_off_policy and not is_multimodal_policy:

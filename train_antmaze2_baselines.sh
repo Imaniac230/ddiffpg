@@ -31,12 +31,6 @@ export DEBUG=0
 user=$(whoami)
 export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/home/$user/.mujoco/mujoco210/bin
 
-if [[ $algo == "ddiffpg" ]]; then
-  script=ddiffpg
-else
-  script=baselines
-fi
-
 for iter in "${iters[@]}"; do
   if [[ $history == "true" ]]; then
     iterPath=hist_"$iter"
@@ -46,7 +40,7 @@ for iter in "${iters[@]}"; do
 
   ret=1
   while [ $ret -ne 0 ]; do
-    python scripts/"$script"_main.py hydra.run.dir="$path"/"$env"/"$algo"/"$iterPath"/ algo="$algo"_algo env.name="$envName" use_obs_history="$history" seed=${seeds[iter-1]} algo.update_times=16
+    python scripts/train_ais.py hydra.run.dir="$path"/"$env"/"$algo"/"$iterPath"/ algo="$algo"_algo env.name="$envName" use_obs_history="$history" seed=${seeds[iter-1]} algo.update_times=16
     ret=$?
     if [ $ret -ne 0 ]; then
       echo "Failed to run iter $iter (exit code: $ret) ! Retrying in 3 seconds ..."

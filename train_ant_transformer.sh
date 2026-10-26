@@ -42,11 +42,11 @@ for iter in "${iters[@]}"; do
   else
     iterPath=xattn_"$iter"
   fi
-  iterPath=targethor1_hor3_"$iterPath"
+  iterPath=targethor1_"$iterPath"
 
   ret=1
   while [ $ret -ne 0 ]; do
-    python scripts/train_ais.py hydra.run.dir="$path"/"$env"/"$algo"/"$iterPath"/ algo="$algo"_algo env.name="$envName" use_obs_history="true" algo.adaptive_layer_norm="$adaln" algo.gpt_encoder.use_gpt_init="$gptInit" algo.gpt_decoder.use_gpt_init="$gptInit" seed=${seeds[iter-1]} algo.cri_class=DoubleQ algo.update_times=16 algo.target_horizon_len=1 algo.horizon_len=3 observation_history_len=3
+    python scripts/train_ais.py hydra.run.dir="$path"/"$env"/"$algo"/"$iterPath"/ algo="$algo"_algo env.name="$envName" use_obs_history="true" algo.adaptive_layer_norm="$adaln" algo.gpt_encoder.use_gpt_init="$gptInit" algo.gpt_decoder.use_gpt_init="$gptInit" seed=${seeds[iter-1]} algo.cri_class=DoubleQ algo.update_times=16 algo.target_horizon_len=1 algo.horizon_len=8 observation_history_len=5
     ret=$?
     if [ $ret -ne 0 ]; then
       echo "Failed to run iter $iter (exit code: $ret) ! Retrying in 3 seconds ..."
