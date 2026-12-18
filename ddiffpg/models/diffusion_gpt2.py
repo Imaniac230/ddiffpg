@@ -1186,3 +1186,270 @@ class DiffusionTransformerPolicy(nn.Module):
 
     def compile(self, **kwargs):
         self.net = torch.compile(self.net, **kwargs)
+
+
+# NOTE: Chunked MLP decoder ablation
+from ddiffpg.models.gpt2 import LatentTemporalTransformer
+
+
+class ChunkedDiffusionNet(nn.Module):
+    def __init__(
+        self, transition_dim, cond_dim, dim=256, num_blocks=3, act_fn=nn.Mish()
+    ):
+        super().__init__()
+
+        self.time_dim = dim
+        self.returns_dim = dim
+
+        self.time_mlp = nn.Sequential(
+            SinusoidalPosEmb(dim),
+            nn.Linear(dim, dim * 4),
+            act_fn,
+            nn.Linear(dim * 4, dim),
+        )
+
+        self.transition_dim = transition_dim
+        self.action_dim = transition_dim - cond_dim
+
+        embed_dim = dim
+
+        self.mlp = nn.Sequential(
+            nn.Linear(embed_dim + transition_dim, 1024),
+            act_fn,
+            nn.Linear(1024, 512),
+            act_fn,
+            nn.Linear(512, 256),
+            act_fn,
+            nn.Linear(256, self.action_dim),
+        )
+
+    # Adapt action chunking, following DPPO:
+    # https://github.com/irom-princeton/dppo/blob/cc7234ad7ff39a8f32de3af903606723a16f0648/model/diffusion/mlp_diffusion.py#L218
+    #  - obs already compressed by outside encoder
+    def forward(self, x, time, cond):
+        """
+        x : [ batch x T x action ]
+        time: [ batch x 1 ]
+        cond: [ batch x state ]
+        returns : [ batch x action ]
+        """
+        B, Ta, Da = x.shape
+
+        # flatten chunk
+        x = x.view(B, -1)
+
+        t = self.time_mlp(time)
+
+        inp = torch.cat([t, cond, x], dim=-1)
+        out = self.mlp(inp)
+
+        # unflatten for output
+        return out.view(B, Ta, Da)
+
+
+class ChunkedDiffusionPolicy(nn.Module):
+    def __init__(
+        self,
+        state_dim,
+        action_dim,
+        embedding_dim,
+        diffusion_iter,
+        gpt_config,
+        gpt_condition_config,
+        target_action_horizon,
+        num_mode=0,
+        tau1=0.4,
+        tau2=0.9,
+        noise_min=0.0,
+        noise_max=0.25,
+        noise_type="mixed",
+        psi=1.0,
+        embedding_dropout=0,
+        # energy=False,
+        mlp_encoder=False,
+        predict_only_future_actions=False,
+        adaptive_layer_norm=True,
+        device="cuda",
+    ):
+        super().__init__()
+        if isinstance(state_dim, Sequence):
+            state_dim = state_dim[0]
+        history_latent: int = 256
+        self.state_dim = state_dim + history_latent
+        self.embedded_state_dim = state_dim + history_latent + embedding_dim
+        self.action_dim = action_dim
+        self.diffusion_iter = diffusion_iter
+        self.action_horizon = gpt_config.block_size
+        self.state_history = gpt_condition_config.block_size
+        self.action_target_horizon = (
+            target_action_horizon
+            if not predict_only_future_actions
+            else self.action_horizon
+        )
+        self.predict_only_future_actions = predict_only_future_actions
+        self.adaptive_layer_norm = adaptive_layer_norm
+        self.device = device
+
+        assert self.action_target_horizon <= self.action_horizon
+        if not predict_only_future_actions:
+            assert self.state_history <= self.action_horizon
+            assert self.action_target_horizon <= (
+                self.action_horizon - self.state_history + 1
+            )
+
+        # init observation history network
+        self.history_net = LatentTemporalTransformer(
+            gpt_condition_config, state_dim, history_latent
+        )
+
+        # init network
+        self.net = ChunkedDiffusionNet(
+            transition_dim=state_dim
+            + embedding_dim
+            + (action_dim * self.action_horizon)
+            + history_latent
+            + num_mode,
+            cond_dim=state_dim + embedding_dim + history_latent + num_mode,
+        )
+
+        # init noise scheduler
+        self.noise_scheduler = DDPMScheduler(
+            num_train_timesteps=self.diffusion_iter,
+            beta_schedule="squaredcos_cap_v2",
+            # clip output to [-1,1] to improve stability
+            clip_sample=True,
+            prediction_type="epsilon",
+        )
+
+        # noise related parameters
+        self.tau1 = tau1
+        self.tau2 = tau2
+        self.noise_min = noise_min
+        self.noise_max = noise_max
+        self.noise_type = noise_type
+        self.psi = psi
+        self.rescale = True
+
+    def forward(self, x, x_hist, sample=True, add_noise=False):
+        return self.get_actions(x, x_hist, sample=sample, add_noise=add_noise)
+
+    def add_noise(self, t, state):
+        t = max(min(t / self.diffusion_iter, 1.0), 0.0)
+
+        # compute gamma
+        if t <= self.tau1:
+            gamma = 1.0
+        elif t >= self.tau2:
+            gamma = 0.0
+        else:
+            gamma = (self.tau2 - t) / (self.tau2 - self.tau1)
+
+        # get state mean and std for rescale purpose
+        state_mean, state_std = (
+            torch.mean(state, dim=-1, keepdim=True).to(state.device),
+            torch.std(state, dim=-1, keepdim=True).to(state.device),
+        )
+
+        # get noise scale
+        if self.noise_type == "mixed":
+            noise_scale = torch.linspace(
+                self.noise_min, self.noise_max, state.shape[0]
+            ).to(state.device)
+        elif self.noise_type == "fixed":
+            noise_scale = self.noise_max
+        else:
+            raise NotImplementedError
+
+        state = np.sqrt(gamma) * state + noise_scale.unsqueeze(-1) * np.sqrt(
+            1 - gamma
+        ) * torch.randn_like(state).to(state.device)
+
+        if self.rescale:
+            state_scaled = (
+                state - torch.mean(state, dim=-1, keepdim=True)
+            ) / torch.std(state, dim=-1, keepdim=True) * state_std + state_mean
+            if not torch.isnan(state_scaled).any():
+                state = self.psi * state_scaled + (1 - self.psi) * state
+            else:
+                print("Warning: NaN encountered in rescaling")
+        return state
+
+    def get_actions(self, state, state_hist, sample=True, add_noise=False):
+        B = state.shape[0]
+        state_hist = self.history_net(state_hist)
+        state = torch.cat([state, state_hist], dim=-1)
+        # init action from Guassian noise
+        noisy_actions = torch.randn(
+            (B, self.action_horizon, self.action_dim), device=self.device
+        )
+        # init scheduler
+        self.noise_scheduler.set_timesteps(self.diffusion_iter)
+
+        for k in self.noise_scheduler.timesteps:
+            # predict noise
+            timesteps = torch.ones(B, device=self.device) * k
+
+            if add_noise:
+                state = self.add_noise(k, state)
+
+            noise_pred = self.net(noisy_actions, timesteps, state)
+            if sample:
+                noise_pred = noise_pred.detach()
+
+            # inverse diffusion step (remove noise)
+            noisy_actions = self.noise_scheduler.step(
+                model_output=noise_pred, timestep=k, sample=noisy_actions
+            ).prev_sample
+            if sample:
+                noisy_actions = noisy_actions.detach()
+
+        return noisy_actions
+
+    def get_loss(self, state, actions, state_hist, noise=None, timesteps=None):
+        B = actions.shape[0]
+        state_hist = self.history_net(state_hist)
+        state = torch.cat([state, state_hist], dim=-1)
+        # sample noise to add to actions
+        if noise is None:
+            noise = torch.randn_like(actions, device=self.device)
+
+        # sample a diffusion iteration for each data point
+        if timesteps is None:
+            timesteps = torch.randint(
+                0,
+                self.noise_scheduler.config.num_train_timesteps,
+                (B,),
+                device=self.device,
+            ).long()
+
+        # add noise at each diffusion iteration
+        # (this is the forward diffusion process)
+        noisy_action = self.noise_scheduler.add_noise(actions, noise, timesteps)
+
+        # predict the noise residual
+        noise_pred = self.net(noisy_action, timesteps, state)
+
+        # L2 loss
+        loss = nn.functional.mse_loss(noise_pred, noise)
+        return loss
+
+    def configured_parameters(self):
+        params = self.history_net.configured_parameters()
+        params.append(
+            {
+                "params": [
+                    p
+                    for pn, p in self.named_parameters()
+                    if not pn.startswith("history_net.")
+                ]
+            }
+        )
+        # NOTE: Make sure we didn't exclude or duplicate any parameters.
+        assert sum(p.numel() for group in params for p in group["params"]) == sum(
+            p.numel() for p in self.parameters()
+        )
+        return params
+
+    def compile(self, **kwargs):
+        self.net = torch.compile(self.net, **kwargs)
+        self.history_net = torch.compile(self.history_net, **kwargs)
