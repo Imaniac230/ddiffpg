@@ -1,4 +1,4 @@
-name: ddiffpg
+name: ditloco
 channels:
   - conda-forge
   - pytorch
