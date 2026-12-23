@@ -1,85 +1,81 @@
-# Deep Diffusion Policy Gradient (DDiffPG)
-This repository provides a PyTorch implementation of DDiffPG.
+# Diffusion Transformer Locomotion Controller (DiTLoCo)
+
+## Core Algorithm Package
+
+This repository is a fork of the original PyTorch implementation of DDiffPG. It contains the additional transformer model implementations, replay buffer extensions, and training scheme extensions to produce the new algorithm versions: Deep Transformer Diffusion Policy Gradient (DTDiffPG) and Transformer DIffusion POlicy (TDIPO), used in [DiTLoCo](https://Imaniac230.github.io/ditloco/).
 
 ---
 
-- [:gear: Installation](#installation)
-    - [Install DDiffPG](#install_ddiffpg)
-- [:scroll: Usage](#usage)
-    - [:pencil2: Logging](#usage_logging)
-    - [:bulb: Train with DDiffPG](#usage_ddiffpg)
-    - [:bookmark: Baselines](#usage_baselines)
-    - [:floppy_disk: Saving and Loading](#usage_saving_loading)
+- [Requirements](#requirements)
+- [Installation](#installation)
+    - [Install the core DDiffPG](#install_ddiffpg)
+- [Usage](#usage)
+    - [Train with DTDiffPG](#usage_dtdiffpg)
+    - [Train with TDIPO](#usage_tdipo)
+    - [Train with DDiffPG baseline](#usage_baselines)
 
 
-## :gear: Installation
+## Requirements <a name="requirements"></a>
 
-### Install DDiffPG <a name="install_ddiffpg"></a>
+Developed on `Ubuntu 22.04`.
+
+
+## Installation <a name="installation"></a>
+
+### Install the core DDiffPG <a name="install_ddiffpg"></a>
 
 1. Clone the package:
 
     ```bash
-    git clone git@github.com:ddiffpg.git
+    git clone https://github.com/Imaniac230/ddiffpg.git -b diffusion_transformer
     cd ddiffpg
     ```
 
-2. Create Conda environment and install dependencies:
+2. Create Conda environment and install dependencies (if not done already):
 
     ```bash
     conda env create -f environment.yml
-    conda activate ddiffpg
+    conda activate ditloco
     ```
 
-3. Install MuJoCo 210. 
+3. Install MuJoCo 210 (required by core DDiffPG).
 
-4. Install [D4RL](https://github.com/Farama-Foundation/D4RL). 
+4. Install [D4RL](https://github.com/Farama-Foundation/D4RL) (required by core DDiffPG).
 
-5. Install [panda-gym](https://github.com/qgallouedec/panda-gym)
+5. Install [panda-gym](https://github.com/qgallouedec/panda-gym) (required by core DDiffPG).
 
-5. Install DDiffPG. 
+6. Install the core DDiffPG.
 
      ```bash
     pip install -e .
     ```
 
 
-## :scroll: Usage
+## Usage <a name="usage"></a>
 
-### :pencil2: Logging <a name="usage_logging"></a>
+This package is intended to be used as a core dependency for training in the [locomotion environment for DiTLoCo](https://github.com/Imaniac230/diffusion_controller). Continue with the usage steps from there.
 
-We use Weights & Biases (W&B) for logging. 
+If you want, however, you can also train the new transformer implementations in the original environments for DDiffPG using the provided training script in the `ais-publication` branch.
 
-1. Get a W&B account from https://wandb.ai/site
+Plotting scripts for reproducing the corresponding plots from the DiTLoCo paper are also provided in the `ais-publication` branch.
 
-2. Get your API key from https://wandb.ai/authorize
-
-3. set up your account in terminal
-    ```bash
-    export WANDB_API_KEY=$API Key$
-    ```
-
-### :bulb: Train with DDiffPG <a name="usage_ddiffpg"></a>
-
-Run DDiffPG on AntMaze tasks.
+### Train with DTDiffPG <a name="usage_dtdiffpg"></a>
 
 ```bash
-python scripts/ddiffpg_main.py algo=ddiffpg_algo env.name=antmaze-v1
+git checkout ais-publication
+python scripts/train_ais.py algo=dtdiffpg_algo env.name=antmaze-v2 use_obs_history="true"
 ```
 
-### :bookmark: Baselines <a name="usage_baselines"></a>
-
-Run DIPO baseline
+### Train with TDIPO <a name="usage_tdipo"></a>
 
 ```bash
-python scripts/baselines_main.py algo=dipo_algo env.name=antmaze-v1
+git checkout ais-publication
+python scripts/train_ais.py algo=tdipo_algo env.name=antmaze-v2 use_obs_history="true"
 ```
 
-Run SAC baseline
+### Train with DDiffPG baseline <a name="usage_baselines"></a>
 
 ```bash
-python scripts/baselines_main.py algo=sac_algo env.name=antmaze-v1
+git checkout ais-publication
+python scripts/train_ais.py algo=ddiffpg_algo env.name=antmaze-v2 use_obs_history="true"
 ```
-
-### :floppy_disk: Saving and Loading <a name="usage_saving_loading"></a>
-
-Checkpoints are automatically saved as W&B [Artifacts](https://docs.wandb.ai/ref/python/artifact).
